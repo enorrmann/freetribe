@@ -89,6 +89,52 @@ def test_copy(out):
     assert not f.erased and not f.errors
 
 
+def test_long(out):
+    """Read the same many times, with a card that fails."""
+    m = boot(out + "/diag.elf", out + "/diag.ldr")
+    assert m.run(3000, lambda: m.dsp.running)
+    m.run(50)
+    with tempfile.TemporaryDirectory() as d:
+        _insert(m, _disk(d, 32, "16", "8"))
+
+        # Errors that are solved, a card that is silent for some time, and
+        # other data without any error.
+        m.w32(m.sym("g_diag_copy_limit"), 0x80000)
+
+        def long():
+            n = len(messages(m))
+            m.call("_card_long", ms=60_000)
+            m.run(200)
+            return messages(m)[n:]
+
+        text = long()
+        assert "Card errors 0" in text and "!" not in text, text
+        turn = iter(range(10**9))
+        m.sd.flip = lambda hz: hz > 30_000_000 and next(turn) == 1500
+        text = long()
+        assert "37500 kHz 1 errors" in text and "!Card errors 1" in text, text
+        assert "CMD18 0044 37500" in text and "lost" not in text, text
+        turn = iter(range(10**9))
+
+        def mute(hz):
+            if next(turn) == 1500:
+                m.sd.card.present = False
+                m.after(3 * 300_000_000, lambda: setattr(m.sd.card, "present", True))
+            return False
+
+        m.sd.flip = mute
+        text = long()
+        assert " 1 lost, 2" in text and "lost" in text.split("CMD18")[-1], text
+        assert "12500 kHz 0 errors" in text and "different" not in text, text
+        m.sd.flip, get = None, m.sd.card.get
+        turn = iter(range(10**9))
+        m.sd.card.get = lambda b: b"\1" * 512 if next(turn) == 2500 else get(b)
+        text = long()
+        assert " 1 different" in text and "!Card errors 1" in text, text
+        m.sd.card.get = get
+    print("ok")
+
+
 def main():
     m = boot(sys.argv[1] + "/diag.elf", sys.argv[1] + "/diag.ldr")
     m.flash = Flash(m)
@@ -124,4 +170,5 @@ def main():
 
 if __name__ == "__main__":
     # The second needs functions that the optimised build does not have.
-    main() if len(sys.argv) < 3 else test_copy(sys.argv[1])
+    tests = {"copy": test_copy, "long": test_long}
+    main() if len(sys.argv) < 3 else tests[sys.argv[2]](sys.argv[1])

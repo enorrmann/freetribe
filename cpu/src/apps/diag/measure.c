@@ -81,6 +81,11 @@ under the terms of the GNU Affero General Public License as published by
 #define FILE_NAME "DIAG.BIN"
 #define FILE_SIZE 0x400000
 
+// Part of the card for the long read, a multiple of the previous one, and how
+// long to wait for a card that stopped answering.
+#define LONG_SIZE 0x4000000
+#define LOST_MS 10000
+
 // Not used by the kernel nor by the page table of the loader.
 #define OC_RAM_FREE 0x80010000
 #define OC_RAM_SIZE 0x8000
@@ -135,6 +140,10 @@ static void _dsp_sdram(void);
 static void _audio(void);
 static void _flash(void);
 static void _card(void);
+static void _card_notice(void);
+static void _card_long(void);
+static uint32_t _card_pass(uint32_t clock, uint32_t blocks);
+static void _card_errors(void);
 static void _backup_notice(void);
 static void _backup(void);
 static void _scheduler(void);
@@ -161,8 +170,9 @@ static void _switch_task(void *parameters);
 /*----- Static variable definitions ----------------------------------*/
 
 static void (*const g_measures[])(void) = {
-    _cpu,   _registers, _memory, _dsp,       _ipc, _dsp_sdram,
-    _audio, _flash,     _card,   _backup_notice, _backup, _scheduler, _usb,
+    _cpu,         _registers, _memory,        _dsp,    _ipc,
+    _dsp_sdram,   _audio,     _flash,         _card,   _card_notice,
+    _card_long,   _backup_notice, _backup,    _scheduler, _usb,
 };
 
 static uint32_t g_next = 0;
@@ -182,6 +192,9 @@ static uint32_t g_loader_awcc;
 static uint32_t g_a[BUFFER_SIZE / 4] __attribute__((aligned(32)));
 static uint32_t g_b[BUFFER_SIZE / 4] __attribute__((aligned(32)));
 static uint32_t g_file[FILE_SIZE / 4] __attribute__((aligned(32)));
+
+// If a part was read before, and its sum.
+static uint32_t g_sums[LONG_SIZE / FILE_SIZE][2];
 
 static volatile bool g_copied;
 
@@ -613,6 +626,140 @@ static void _card(void) {
     report_check(info.retries == 0 && info.slowdowns == 0,
                  "Retries %lu slower %lu", info.retries, info.slowdowns);
     report("BSYDNE seen %lu", per_mmcsd_busy_events());
+}
+
+/// On the screen before the long read, which takes half a minute.
+static void _card_notice(void) {
+
+    report("-- SD long read");
+    report("Reading, please wait");
+}
+
+/// Same part of the card many times, at all speeds. Writes nothing.
+static void _card_long(void) {
+
+    // Speed from which errors are not of the bus is the last one.
+    static const struct {
+        uint32_t clock;
+        uint32_t passes;
+    } steps[] = {{37500000, 3}, {25000000, 2}, {12500000, 1}};
+
+    t_sd_info info;
+    uint32_t errors = 0;
+
+    if (!dev_sd_ready()) {
+        _card_problem();
+        return;
+    }
+
+    dev_sd_info(&info);
+
+    uint32_t blocks = LONG_SIZE / SD_BLOCK_SIZE;
+
+    if (blocks > info.blocks) {
+        blocks = info.blocks;
+    }
+    if (blocks > g_diag_copy_limit / SD_BLOCK_SIZE) {
+        blocks = g_diag_copy_limit / SD_BLOCK_SIZE;
+    }
+
+    memset(g_sums, 0, sizeof(g_sums));
+
+    for (uint32_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+
+        if (steps[i].clock > info.clock) {
+            continue; // Card is not that fast.
+        }
+        for (uint32_t k = 0; k < steps[i].passes; k++) {
+            errors += _card_pass(steps[i].clock, blocks);
+        }
+    }
+
+    report_check(errors == 0, "Card errors %lu", errors);
+    _card_errors();
+}
+
+/// Returns all errors, including those solved by trying again.
+static uint32_t _card_pass(uint32_t clock, uint32_t blocks) {
+
+    uint32_t before = dev_sd_error_count();
+    uint32_t failed = 0;
+    uint32_t different = 0;
+    uint32_t longest = 0;
+    uint32_t part = FILE_SIZE / SD_BLOCK_SIZE;
+
+    // Driver has nothing in progress.
+    clock = per_mmcsd_set_clock(clock);
+
+    for (uint32_t i = 0; i * part < blocks; i++) {
+
+        uint32_t block = i * part;
+        uint32_t count = blocks - block < part ? blocks - block : part;
+        uint32_t sum = 0;
+
+        if (dev_sd_read(block, g_file, count) != SUCCESS) {
+
+            failed++;
+
+            // How long until it answers, if it does.
+            uint32_t start = systick_get();
+
+            while (!dev_sd_ready() && dev_sd_init() != SUCCESS &&
+                   systick_get() - start < LOST_MS) {
+            }
+            start = systick_get() - start;
+            longest = start > longest ? start : longest;
+
+            if (!dev_sd_ready()) {
+                break;
+            }
+            per_mmcsd_set_clock(clock);
+            continue;
+        }
+
+        for (uint32_t k = 0; k < count * SD_BLOCK_SIZE / 4; k++) {
+            sum = (sum ^ g_file[k]) * 0x01000193; // FNV-1a, with words.
+        }
+
+        // Every pass has to give the same as the first one.
+        if (!g_sums[i][0]) {
+            g_sums[i][0] = 1;
+            g_sums[i][1] = sum;
+        } else if (g_sums[i][1] != sum) {
+            different++;
+        }
+    }
+
+    uint32_t errors = dev_sd_error_count() - before;
+
+    report("%5lu kHz %lu errors", clock / 1000, errors);
+
+    if (failed) {
+        report(" %lu lost, %lu ms", failed, longest);
+    }
+    if (different) {
+        report(" %lu different", different);
+    }
+
+    return errors + failed + different;
+}
+
+/// Details of the last ones, to know who is wrong.
+static void _card_errors(void) {
+
+    uint32_t count = dev_sd_error_count();
+    uint32_t i = count > SD_ERRORS ? count - SD_ERRORS : 0;
+
+    for (; i < count; i++) {
+
+        t_sd_error e;
+        dev_sd_error(i, &e);
+
+        report("%lu: CMD%u %04lx %lu", i, e.command, e.events, e.clock / 1000);
+        report(" %lu+%lu -%u", e.block, e.count, e.left);
+        report("%08lx %u%s%s", e.card, e.answer_ms, e.lost ? " lost" : "",
+               e.inserted ? "" : " out");
+    }
 }
 
 /// On the screen before the copy, which takes several seconds.
