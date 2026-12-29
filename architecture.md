@@ -13,6 +13,7 @@ origen:
 | **[D]** | Manual o hoja de datos del fabricante (`reference/`) | Alta |
 | **[F]** | Código de Freetribe | Es lo que hace hoy el código, no prueba que sea correcto |
 | **[I]** | Inferido a partir de los anteriores | Media, se explica el razonamiento |
+| **[M]** | Medido en el equipo | Con el firmware de diagnóstico, corriendo en RAM |
 | **[?]** | Sin confirmar | Hay que medirlo en el equipo |
 
 Las direcciones `0xC00xxxxx` marcadas [K] son del firmware original cargado en
@@ -128,7 +129,9 @@ para copias en memoria.
 | --- | --- | --- |
 | GP2[12] | `HWAIT` del DSP: alto = ocupado | [K][F] |
 | GP2[15] | Selección del DSP en SPI1, manejada a mano por Korg | [K] |
-| GP6[1] | `FRDY` del Host DMA: bajo = listo | [K] |
+| GP4[1] | Detección de tarjeta: bajo = hay tarjeta | [K] |
+| GP4[0] | Traba de la tarjeta: alto = sólo lectura, o no hay tarjeta | [I] ver 5.3 |
+| GP6[1] | `FRDY` del Host DMA: bajo = listo | [K][M] |
 | GP6[9] | Reset de la pantalla | [F] |
 | GP6[10] | Reset del DSP: bajo = en reset | [K][F] |
 | GP6[3], [4], [5] | Luz de fondo roja, verde y azul | [F] |
@@ -136,6 +139,7 @@ para copias en memoria.
 | GP6[8] | Saca de reset a la MCU del panel | [F] |
 | GP6[2], GP7[10] | Reset y reloj del ADC, según comentarios del código | [F][?] |
 | GP7[14] | Apagado | [F] |
+| GP7[15] | Botón de encendido: bajo = apretado | [F] |
 | GP8[15] | Se espera en alto durante el arranque, función desconocida | [F][?] |
 | GP6[6], GP7[11], GP7[13], GP6[11] | Se activan al arrancar, función desconocida | [F][?] |
 
@@ -203,9 +207,14 @@ escribe o lee directamente la memoria del DSP, y el DSP no gasta ciclos copiando
 - La interrupción de fin en el DSP debe poner `DMA_CMPLT` (bit 3 de
   `HOST_STATUS`) para permitir la transferencia siguiente. [D]
 
-**Velocidad** [I]: 5 ciclos a 100 MHz son 50 ns por palabra, 40 MB/s de pico, sin
-contar las esperas. Audio estéreo de 32 bits a 48 kHz en los dos sentidos son
-0,77 MB/s, un 2 % de ese pico.
+- **Al leer, el último bloque de 16 palabras no pone `FIFOFULL`.** [M] Una palabra ya
+  está en la salida y no llega otra que ocupe su lugar. `HOST_STATUS` vale `0x0003` en
+  todos los bloques menos el último, que muestra `0x8001`: `HOSTRD_DONE` avisa que lo que
+  queda en el FIFO es el final. Quien espere sólo `FIFOFULL` no termina nunca.
+
+**Velocidad**: 5 ciclos a 100 MHz son 50 ns por palabra, 40 MB/s de pico, sin contar las
+esperas. [I] En el equipo son **18 MB/s al escribir y 7 MB/s al leer**, sin errores. [M]
+Audio estéreo de 32 bits a 48 kHz son 0,38 MB/s por sentido: un 2 % y un 5 % de eso.
 
 **Interrupciones del DSP en Korg** [K]: fin de escritura por DMA1 (periférico 28,
 IVG12) y **fin de lectura por `HOSTRD_DONE`** (periférico 50, bit 18 de
@@ -270,8 +279,8 @@ copia nada para el enlace.
 
 | Reloj | Valor | Origen |
 | --- | --- | --- |
-| CLKIN | 24,576 MHz (512 × 48 kHz) | [I] ver abajo |
-| CCLK | 516,096 MHz | `PLL_CTL = 0x2A00`, multiplicador 21 [K][F] |
+| CLKIN | 24,576 MHz (512 × 48 kHz) | [I] ver abajo, [M] |
+| CCLK | 516,096 MHz | `PLL_CTL = 0x2A00`, multiplicador 21 [K][F][M] |
 | SCLK | 129,024 MHz | `PLL_DIV = 4` [K][F] |
 
 De dónde sale CLKIN: Korg pone el refresco de la SDRAM en `0x7D6` = 2006. La
@@ -341,8 +350,16 @@ Divisores posibles: `150 / (2 × (CLKRT + 1))`.
 
 37,5 MHz es el máximo alcanzable: el divisor siguiente da 75 MHz, fuera de
 especificación. Es el triple que Korg. Que las pistas de la placa lo aguanten
-está sin confirmar [?], así que el driver tiene que bajar de velocidad si hay
-errores de CRC.
+está confirmado con una SDHC de 32 GB: 4 MB escritos y leídos sin errores ni
+reintentos. [M] El driver igual baja de velocidad si hay errores de CRC.
+
+| A 37,5 MHz, con FatFs | Velocidad |
+| --- | --- |
+| Escribir | 11,3 a 11,9 MB/s [M] |
+| Leer | 15,7 MB/s [M] |
+
+La tarjeta tiene que estar en FAT16 o FAT32: exFAT no está habilitado en FatFs. El
+formato que hace hacktribe sirve. [M]
 
 ### 5.1 Capas de Freetribe
 
@@ -392,8 +409,16 @@ esperas de bus y los fallos de caché no están incluidos: hay que medirlos en e
 
 ### 5.3 Pines
 
-GP4[0] y GP4[1] están en el mismo grupo de pines. Podrían ser detección de
-tarjeta y protección de escritura. [?]
+Son las dos llaves del zócalo. En Freetribe, `dev_sd_inserted` y `dev_sd_protected`.
+
+- **GP4[1] es la detección de tarjeta: 0 = puesta.** [K] Los métodos del driver de Korg
+  la miran primero y vuelven con error si vale 1 (`0xC001C9DC`). La prueba de fábrica
+  (`0xC0076060`) da "Card Inserted Error" si vale 0 antes de pedir la tarjeta, la espera
+  en 0 después de "Card Insert and Enter" y en 1 después de "Card Removal".
+- **GP4[0] es la traba de sólo lectura.** [I] La lee otro método de la misma clase
+  (`0xC0016DB8`), y el firmware tiene el mensaje "Card Write Protected". Sin tarjeta, la
+  prueba de fábrica la espera en 1. No se probó moviendo la traba; el kernel no la usa.
+- En el equipo valen 0 las dos con una tarjeta puesta y sin traba. [M]
 
 ## 6. USB
 
@@ -510,7 +535,8 @@ Datos de la imagen de 2 MB: [K]
 | `0x220000` | `0x6AFFFF` | Datos |
 | `0x750000` | `0x7DFFFF` | Datos |
 
-El chip tiene entonces 8 MB o más.
+El chip es de **16 MB**: identificador `C2 20 18`. [M] La zona de la aplicación del equipo
+es igual byte a byte a hacktribe `dev`, y la que usa la sección 7.3 está vacía.
 
 **Actualización con `SYSTEM.VSB`**: controla el título, el nombre `SYSTEM`, el equipo, el
 tamaño y que la versión no sea menor. No se ve ningún control del contenido. Escribe desde
@@ -654,7 +680,8 @@ por interrupción y una comparación por milisegundo.
 | Tick sin nada que hacer | 72 | no medido |
 
 El tick agrega 72 000 instrucciones por segundo, el 0,02 % de la CPU. Son
-instrucciones y no ciclos: falta medir en el equipo.
+instrucciones y no ciclos. En el equipo, avisar a otra tarea y cambiar a ella cuesta
+**311 ciclos**, 1 µs, y todas las interrupciones juntas usan el 0,2 % de la CPU. [M]
 
 **Diferencias con FreeRTOS**, a propósito:
 
@@ -720,6 +747,9 @@ de `FreeRTOSConfig.h`.
 | La flash y el DSP podían usar SPI1 a la vez | `dev_dsp.c` | Ahora hay turnos: `dev_dsp_spi_acquire` y `release` |
 | `delay_us` avisaba recién en la llamada siguiente a la que veía vencido el plazo | `svc_delay.c` | Lo que se mira una vez por milisegundo llegaba 1 ms tarde |
 | Una espera del Host DMA podía vencer si otra tarea ocupaba la CPU | `dev_dsp_host.c` | Ahora mira una vez más antes de abandonar |
+| Toda lectura del DSP esperaba un `FIFOFULL` que no llega en el último bloque | `dev_dsp_host.c` | **No andaban el audio con el DSP ni `svc_ipc`**. Sólo se vio en el equipo |
+| `SPISOMI` de la pantalla no estaba habilitado, y sin él no se avisa el fin de cada byte | `dev_lcd.c` | **El kernel se congelaba al iniciar la pantalla**. Sólo se vio en el equipo |
+| El saludo al panel se mandaba una sola vez y se esperaba sin límite | `svc_panel.c` | Con un byte perdido no arrancaba. Ahora se repite cada 20 ms |
 
 **Refresco de la SDRAM.** Con 32 MB, 4 bancos y 9 bits de columna hay 8192 filas,
 no las 4096 con las que sale el valor de Korg. Con `0x7D6` se recorren todas en
@@ -745,26 +775,39 @@ make report PORT="puerto"  # lo manda por MIDI TRS y guarda build/report.txt
 
 - Corre en RAM con hacktribe (rama `dev`). No escribe la flash: la lee para copiarla a la tarjeta.
 - El resultado sale en la pantalla, por MIDI y en `DIAG.TXT` en la tarjeta. Las líneas con
-  `!` son errores. Tarda unos 15 segundos y toca un tono de un segundo.
+  `!` son errores. Tarda unos 20 segundos, sin contar la copia de la flash la primera vez, y toca un tono de un segundo.
 - Escribe un archivo de 4 MB en la tarjeta y después lo borra.
 - Cualquier encoder mueve el texto. Al terminar queda como placa de sonido USB y anota los
   cambios de los pines desconocidos: sirve para sacar y poner la tarjeta, o mover su traba.
 - `make -C test diag` lo corre entero en el emulador.
 
-Lo que hay que mirar:
+- El botón de encendido apaga el equipo.
 
-1. CLKIN del DSP y ciclos reales por bloque.
-2. SPI1 a 30 MHz sin errores.
-3. Host DMA: `FRDY` en GP6[1] y velocidad real.
-4. SD a 25 y 37,5 MHz, velocidad sostenida real y si llega `BSYDNE`.
-5. Función de GP8[15], GP6[6], GP6[11], GP7[11], GP7[13], GP4[0] y GP4[1].
-6. Frecuencia de EMIFA que deja el cargador.
-7. Flash: leer el identificador (`flash_id`) antes de probar cualquier escritura.
-8. Costo real, en ciclos, de un cambio de tarea y del tick.
-9. Audio USB: que lo reconozcan Linux, Windows y macOS, una hora sin cortes
+**Ya medido** [M], el 29/12/2026, con 0 errores en el informe completo:
+
+| Qué | Resultado |
+| --- | --- |
+| Reloj de la CPU | 299,9 MHz |
+| DDR a 150 MHz, con bloques más grandes que la caché: leer, escribir, copiar | 129, 584 y 75 MB/s |
+| RAM interna: leer, escribir, copiar | 270, 660 y 204 MB/s |
+| Copia con EDMA | 124 MB/s |
+| EMIFA que deja el cargador | 100 MHz, `CE2CFG = 0x00200101`, `AWCC = 0xF0000080` |
+| DSP | CCLK 516,096 MHz, CLKIN 24,576 MHz |
+| Mensajes por SPI1 | 0 perdidos de 200, respuesta en 72 µs |
+| SDRAM del DSP | Sin errores al releerla 2 s después |
+| Audio | 48.001,6 Hz según el reloj de la CPU, un tono de 1 s sin cortes |
+| SD | `BSYDNE` llega; velocidades en la sección 5 |
+| Leer los 16 MB de la flash y compararlos con la copia de la tarjeta | 15 s, 0 bytes distintos |
+
+Lo que falta mirar:
+
+1. Ciclos por bloque de un módulo real en el DSP: el diagnóstico usa uno vacío.
+2. Función de GP8[15], GP6[6], GP6[11], GP7[11] y GP7[13].
+3. Flash: ninguna escritura propia probada.
+4. Audio USB: que lo reconozcan Linux, Windows y macOS, una hora sin cortes
    (`svc_usb_audio_status`), que al enviar un paquete con FIFO doble `TXPKTRDY` se libere
    enseguida, y desenchufar mientras suena.
-10. Si hacen falta los 2 s de espera al arrancar (`svc_system.c`), casi todo el
+5. Si hacen falta los 2 s de espera al arrancar (`svc_system.c`), casi todo el
    tiempo de inicio.
 
 ## 11. Manuales
