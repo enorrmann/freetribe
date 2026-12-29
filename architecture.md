@@ -478,6 +478,29 @@ y después la imagen de la CPU. [K]
 formato de arranque de Analog. El primer programa solo configura PLL y SDRAM; el
 segundo es la aplicación. [K]
 
+### 7.1 Arranque desde la flash
+
+Sin el equipo, esto sale de la guía de recuperación de hacktribe y de `SYSTEM.VSB` 2.02:
+
+1. La ROM del AM1802 lee de la flash un segundo cargador y lo pone en `0x80000000`.
+2. Ese cargador copia los 2 MB de la aplicación de la flash a `0xC0000000` y salta ahí.
+3. La actualización por tarjeta la hace la **aplicación**, no el cargador. Escribe en la
+   flash `SYSTEM.VSB` desde el byte `0x100`.
+
+Por eso el cargador (`BOOT.VSB` en el firmware de Korg) no se toca nunca: es lo único que
+no se puede recuperar sin abrir el equipo. Y si la aplicación no llega a arrancar, volver
+atrás necesita JTAG.
+
+Datos de la imagen de 2 MB: [K]
+
+- La primera instrucción carga el PC desde `0xC0000020`, que apunta a `0xC0000070`.
+  Cambiar esa palabra alcanza para ejecutar algo antes, sin tocar más código.
+- Hay **368 KB libres** desde `0x1A3000`, en la imagen original y también en la de
+  hacktribe. El firmware de diagnóstico entero ocupa 100 KB.
+- Los últimos 16 bytes (`KORG`, la versión y `b6e3`) son iguales en la imagen de
+  hacktribe, que tiene 68.905 bytes distintos y se instala bien. La actualización no
+  controla el contenido. [I]
+
 ## 8. Kernel de Freetribe
 
 ### 8.1 Capas
