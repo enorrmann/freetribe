@@ -51,6 +51,7 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "ft_arm.h"
 
+#include "per_gpio.h"
 #include "per_mmcsd.h"
 
 #include "knl_sched.h"
@@ -247,6 +248,11 @@ static t_status _init(void) {
 }
 
 bool dev_sd_ready(void) { return g_ready; }
+
+// Both are high if there is no card.
+bool dev_sd_inserted(void) { return !per_gpio_get(4, 1); }
+
+bool dev_sd_protected(void) { return per_gpio_get(4, 0); }
 
 t_status dev_sd_read(uint32_t block, void *buffer, uint32_t count) {
 

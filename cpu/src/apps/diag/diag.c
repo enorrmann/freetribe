@@ -38,7 +38,7 @@ under the terms of the GNU Affero General Public License as published by
  *
  * Any encoder moves the text. When it ends, the device is a sound card for the
  * computer, and changes of unknown pins are added to the text. Any button
- * saves it again.
+ * saves it again. The power button turns the device off.
  *
  * Nothing is written outside of the card. Flash is only read: the first time
  * all of it is copied to `FLASH.BIN`, after that it is compared with the copy.
@@ -58,6 +58,9 @@ under the terms of the GNU Affero General Public License as published by
 
 // Between measures, for the screen and for MIDI to send the text.
 #define PAUSE_US 100000
+
+// Bank 7 pin 15, low while pressed.
+#define GPIO_POWER_BUTTON 128
 
 /*----- Static variable definitions ----------------------------------*/
 
@@ -91,6 +94,11 @@ t_status app_init(void) {
 }
 
 void app_run(void) {
+
+    // Only between measures, so that no file is left half written.
+    if (!per_gpio_get_indexed(GPIO_POWER_BUTTON)) {
+        ft_shutdown();
+    }
 
     report_draw();
 

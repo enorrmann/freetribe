@@ -97,6 +97,10 @@ t_status dev_sd_init(void);
 /// False until initialised, or after the card stops answering.
 bool dev_sd_ready(void);
 
+/// Switches of the socket. They say nothing about the card itself.
+bool dev_sd_inserted(void);
+bool dev_sd_protected(void);
+
 /// Any address and alignment is valid for buffers. Those aligned to 32 bytes
 /// are faster, since the card writes directly to them.
 t_status dev_sd_read(uint32_t block, void *buffer, uint32_t count);

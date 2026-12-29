@@ -140,6 +140,7 @@ static void _backup(void);
 static void _scheduler(void);
 static void _usb(void);
 
+static void _card_problem(void);
 static void _run(uint32_t ms);
 static t_status _backup_write(void);
 static t_status _backup_compare(const char *path, uint32_t changes[3]);
@@ -556,6 +557,16 @@ static void _flash(void) {
     }
 }
 
+/// Why files can not be used. An empty socket is not an error.
+static void _card_problem(void) {
+
+    bool inserted = dev_sd_inserted();
+
+    report_check(!inserted, dev_sd_ready() ? "Card has no FAT"
+                            : inserted     ? "Card does not answer"
+                                           : "No card");
+}
+
 static void _card(void) {
 
     t_sd_info info;
@@ -567,7 +578,7 @@ static void _card(void) {
     report("-- SD card");
 
     if (svc_storage_mount() != SUCCESS) {
-        report("No card");
+        _card_problem();
         return;
     }
 
@@ -621,8 +632,13 @@ static void _backup(void) {
         g_flash_size = g_diag_copy_limit;
     }
 
-    if (g_flash_size == 0 || !svc_storage_ready()) {
-        report(g_flash_size ? "No card" : "Unknown flash");
+    if (g_flash_size == 0) {
+        report("Unknown flash");
+        return;
+    }
+
+    if (!svc_storage_ready()) {
+        _card_problem();
         return;
     }
 

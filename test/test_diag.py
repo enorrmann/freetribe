@@ -44,7 +44,16 @@ def test_copy(out):
 
     with tempfile.TemporaryDirectory() as d:
         assert "No card" in run()
-        _insert(m, _disk(d, 32, "16", "8"))
+        absent, m.gpio.inputs[4, 1] = m.gpio.inputs[4, 1], lambda: False
+        assert "!Card does not answer" in run()
+        m.gpio.inputs[4, 1] = absent
+        disk = _disk(d, 32, "16", "8")
+        fat, disk.d = disk.d, bytes(len(disk.d))
+        _put(m, disk)
+        assert m.call("svc_storage_mount", ms=3000) != 0
+        assert "!Card has no FAT" in run()
+        disk.d = fat
+        _insert(m, disk)
 
         # Flash gives something else the second time.
         old, count = f.byte, [0]
@@ -106,6 +115,10 @@ def main():
     check(text)
     errors = m.usb.errors + m.host.errors + m.sd.errors + m.spi1.errors + m.flash.errors
     assert not errors, errors[:4]
+    assert m.gpio.level(7, 14)
+    m.gpio.inputs[(7, 15)] = lambda: False
+    m.run(50, lambda: not m.gpio.level(7, 14))
+    assert not m.gpio.level(7, 14), "power button does nothing"
     print("ok")
 
 
