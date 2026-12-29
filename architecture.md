@@ -420,6 +420,29 @@ Son las dos llaves del zócalo. En Freetribe, `dev_sd_inserted` y `dev_sd_protec
   prueba de fábrica la espera en 1. No se probó moviendo la traba; el kernel no la usa.
 - En el equipo valen 0 las dos con una tarjeta puesta y sin traba. [M]
 
+### 5.4 Lecturas que fallaron una vez: causa sin conocer
+
+[M] El 29/12/2026, después de sacar la tarjeta para copiarle un archivo y volver a ponerla:
+
+| Dónde | Qué pasó |
+|---|---|
+| Launcher, primera lectura | `Card has no FAT`. La siguiente, 7 s después, leyó bien la lista |
+| Launcher, abrir `VIBETRIBE.BIN` | Falló a los 0,8 s y de nuevo a los 0,1 s. Un minuto después anduvo |
+| Diagnóstico, archivo de 4 MB | Escribió y leyó sin errores ni reintentos |
+| Diagnóstico, comparar `FLASH.BIN` | Se cortó a los 11 s de 15. Enseguida guardó `DIAG.TXT` bien |
+
+La misma tarjeta había dado 0 errores en todas las corridas anteriores, con el mismo driver.
+Los 0,8 s coinciden con los 0,75 s que `dev_sd` espera a que la tarjeta vuelva de un error. [I]
+La causa no se conoce. [?] El driver sólo contaba los reintentos; ahora guarda los últimos 16
+errores (`dev_sd_error`): comando, `MMCST0`, bloque, reloj, estado de la tarjeta, cuánto tardó
+en contestar y si la llave del zócalo la veía. El launcher los manda por MIDI, y el diagnóstico
+los muestra después de leer 64 MB varias veces a 37,5, 25 y 12,5 MHz.
+
+[M] El mismo día, con el launcher instalado, la misma tarjeta dio 0 errores: abrió la aplicación
+al primer intento, leyó 384 MB a las tres velocidades y comparó los 16 MB de `FLASH.BIN`. No se
+repitió, así que sigue sin saberse la causa. En la corrida que falló la tarjeta se había puesto
+con el equipo prendido. [?]
+
 ## 6. USB
 
 - Controlador USB0 (MUSB, USB 2.0 OTG), interrupción 58. [K]
@@ -573,11 +596,27 @@ Problemas, leyendo el código:
 
 ### 7.3 Nuestro programa dentro de hacktribe
 
-`make firmware` arma `build/SYSTEM.VSB`: hacktribe `dev` sin un solo byte cambiado, salvo la
-zona vacía de `0xC01A2100`, donde van el lanzador (`cpu/launcher`) y un programa.
+`make firmware` arma `build/SYSTEM.VSB`: hacktribe `dev` con el lanzador en la zona vacía de
+`0xC01A2100`. Fuera de ella cambian sólo 7 palabras, las de una opción del menú. Las
+aplicaciones no van dentro de hacktribe, están en la tarjeta:
 
-- **El arranque es el de siempre.** Lo nuestro corre sólo si se lo pide con el comando
-  `0x57`. Si se cuelga, apagar y prender alcanza para volver a hacktribe.
+```
+hacktribe → DATA UTILITY → FREETRIBE APPS → lista de FREETRIBE/*.BIN → la elegida
+```
+
+| Parte | Qué es | Dónde queda |
+|---|---|---|
+| `cpu/launcher/menu.S` | La opción del menú | `0xC01FFB00`, en la flash |
+| `cpu/launcher/launcher.S` | Reemplaza lo que está corriendo por un programa | `0xC01A2100`, en la flash |
+| `cpu/src/apps/launcher` | Aplicación de Freetribe que muestra la lista | A continuación, en la flash |
+| `FREETRIBE/NOMBRE.BIN` | El `cpu.bin` de cualquier aplicación, sin cambios | Tarjeta |
+
+En la lista, el encoder elige, ENTER arranca y EXIT vuelve a leer la tarjeta. El launcher lee
+el archivo entero en `0xC1000000`, le pone delante el mismo `launcher.S` y lo ejecuta. No
+escribe nada en la tarjeta ni en la flash. Para volver a hacktribe hay que apagar y prender.
+
+- **El arranque es el de siempre.** Lo nuestro corre sólo si se elige en el menú o se lo pide
+  con el comando `0x57`. Si se cuelga, apagar y prender alcanza para volver a hacktribe.
 - El lanzador controla primero el CRC del programa. Si está mal, vuelve a hacktribe sin
   haber cambiado nada.
 - Después no hay vuelta: corta interrupciones y DMA, baja la caché a memoria, copia el
@@ -587,10 +626,31 @@ zona vacía de `0xC01A2100`, donde van el lanzador (`cpu/launcher`) y un program
 
 | Comando | Qué hace | Escribe la flash |
 |---|---|---|
-| `make diag` | Compila el diagnóstico y el lanzador | No |
-| `make try PORT=...` | Pone lo mismo en esa zona de la **RAM** y lo lanza | No |
+| `make card APP=... MODULE=...` | Compila y deja `build/FREETRIBE/APP.BIN`, para la tarjeta | No |
+| `make launcher` | Compila el launcher y la opción del menú | No |
+| `make diag` | Compila el diagnóstico | No |
+| `make try PORT=...` | Pone el diagnóstico en esa zona de la **RAM** y lo lanza | No |
 | `make firmware` | Arma `build/SYSTEM.VSB` | No, se instala aparte |
 | `make launch PORT=...` | Lanza lo que quedó instalado | No |
+| `make menu PORT=...` | Pone launcher y opción del menú en la **RAM**, hasta apagar | No |
+
+**Opción FREETRIBE APPS en DATA UTILITY.** Está después de SOFTWARE UPDATE y pide confirmación.
+[M] Probada en el equipo desde la RAM, el 29/12/2026: abrió el launcher, listó la tarjeta y
+arrancó `VIBETRIBE.BIN`, después de varias lecturas que fallaron, ver 5.4. El mismo día se
+instaló en la flash con SOFTWARE UPDATE: hacktribe arrancó como siempre y todo el camino anduvo
+al primer intento, con 0 errores en el informe. No cambió ningún byte del arranque ni de los datos.
+
+- La página guarda en `+32` el número de la opción: 0 a 13 las del menú, 14 a 39 los pasos que
+  siguen. [K] Se agregan 40, la opción, y 41, su pregunta.
+- `0xC00E31F8` es la tabla de funciones de la página: destruir, borrar, salir, anterior (`+16`),
+  siguiente (`+20`) y Enter (`+24`). [K] Seis entradas apuntan a funciones nuestras, que
+  derivan a las originales todo lo que no es de esta opción. La séptima palabra es un salto en
+  la función que dibuja, `0xC0061A30`.
+- Con el secuenciador andando no aparece: ahí hacktribe sólo ofrece tres opciones.
+- Si el programa falta o está dañado muestra `Invalid Data` y hacktribe sigue.
+- `test/test_menu.py` compara cada opción con el original, corriendo el código de hacktribe.
+- `test/test_apps.py` prueba el launcher: tarjetas, listas, archivos que no sirven, y el camino
+  completo desde el menú hasta que arranca otra aplicación.
 
 La primera vez, el diagnóstico copia toda la flash a `FLASH.BIN` en la tarjeta y la relee
 para controlarla. Si el archivo ya existe no lo toca: cuenta los bytes que cambiaron desde
@@ -599,7 +659,14 @@ entonces en el sector de arranque, el firmware y los datos.
 **Probado en el equipo, desde la RAM** [M]: el lanzador saltó desde hacktribe `dev`, Freetribe
 arrancó y el diagnóstico completo dio 0 errores. En un intento anterior faltaba un bloque:
 el lanzador vio que el CRC no coincidía y volvió a hacktribe, que siguió andando. Eran los
-mismos bytes que lleva `SYSTEM.VSB`. **Instalado en la flash todavía no se probó.**
+mismos bytes que lleva `SYSTEM.VSB`.
+
+**Probado instalado en la flash** [M], el 29/12/2026: se instaló con SOFTWARE UPDATE,
+hacktribe arrancó como siempre y `load.py --installed` lanzó el diagnóstico, con 0 errores.
+Contra la copia anterior de la flash cambiaron 99.868 bytes de la aplicación, justo los
+esperados, y ninguno del sector de arranque ni de los datos.
+
+- El actualizador sólo busca `KORG/hacktribe/System/SYSTEM.VSB`. Con otro nombre no lo ve. [K]
 
 - `make try` tarda cerca de un minuto. Mientras tanto hacktribe muestra `Working...`.
 - hacktribe contesta `0x21` si guardó el bloque y `0x26` si no, con `Receive MIDI Error` en
@@ -787,7 +854,8 @@ make report PORT="puerto"  # lo manda por MIDI TRS y guarda build/report.txt
 - Corre en RAM con hacktribe (rama `dev`). No escribe la flash: la lee para copiarla a la tarjeta.
 - El resultado sale en la pantalla, por MIDI y en `DIAG.TXT` en la tarjeta. Las líneas con
   `!` son errores. Tarda unos 20 segundos, sin contar la copia de la flash la primera vez, y toca un tono de un segundo.
-- Escribe un archivo de 4 MB en la tarjeta y después lo borra.
+- Escribe un archivo de 4 MB en la tarjeta y después lo borra. Después lee los primeros 64 MB
+  seis veces, a tres velocidades, sin escribir: cerca de 40 segundos más.
 - Cualquier encoder mueve el texto. Al terminar queda como placa de sonido USB y anota los
   cambios de los pines desconocidos: sirve para sacar y poner la tarjeta, o mover su traba.
 - `make -C test diag` lo corre entero en el emulador.
@@ -814,7 +882,7 @@ Lo que falta mirar:
 
 1. Ciclos por bloque de un módulo real en el DSP: el diagnóstico usa uno vacío.
 2. Función de GP8[15], GP6[6], GP6[11], GP7[11] y GP7[13].
-3. Flash: ninguna escritura propia probada.
+3. Flash: ninguna escritura con nuestro driver. La instalación la hace el actualizador de Korg.
 4. Audio USB: que lo reconozcan Linux, Windows y macOS, una hora sin cortes
    (`svc_usb_audio_status`), que al enviar un paquete con FIFO doble `TXPKTRDY` se libere
    enseguida, y desenchufar mientras suena.
