@@ -58,6 +58,10 @@ void dev_mcu_init(void);
 void dev_mcu_tx_enqueue(uint8_t *mcu_msg);
 int dev_mcu_rx_dequeue(uint8_t *mcu_msg);
 
+/// Drop incomplete message if nothing arrives for a while, call often.
+void dev_mcu_resync(uint32_t time_ms);
+uint32_t dev_mcu_resync_count(void);
+
 #ifdef __cplusplus
 }
 #endif

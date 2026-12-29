@@ -45,11 +45,14 @@ under the terms of the GNU Affero General Public License as published by
 #include "ft_error.h"
 #include "svc_delay.h"
 #include "svc_display.h"
+#include "svc_event.h"
 
 /*----- Macros -------------------------------------------------------*/
 
 #define FRAME_BUF_LEN 0x400
 #define LCD_COLUMNS 0x80
+#define LCD_ROWS 0x40
+#define LCD_PAGES 0x8
 
 /*----- Typedefs -----------------------------------------------------*/
 
@@ -63,12 +66,20 @@ typedef enum {
 
 /*----- Static variable definitions ----------------------------------*/
 
-static uint8_t g_frame_buffer_a[FRAME_BUF_LEN];
-static uint8_t g_frame_buffer_b[FRAME_BUF_LEN];
+// Aligned, compared and copied one word at a time.
+static uint8_t g_frame_buffer_a[FRAME_BUF_LEN] __attribute__((aligned(4)));
+static uint8_t g_frame_buffer_b[FRAME_BUF_LEN] __attribute__((aligned(4)));
+
+// One bit for each page written since it was last compared.
+static uint32_t g_dirty_pages;
 
 /*----- Extern variable definitions ----------------------------------*/
 
 static t_status _display_init(void);
+static bool _page_update(uint32_t page_index);
+
+static void _pixel_listener(const t_event *event);
+static void _frame_listener(const t_event *event);
 
 /*----- Static function prototypes -----------------------------------*/
 
@@ -81,9 +92,6 @@ void svc_display_task(void) {
     static t_delay_state reset_delay;
 
     static uint8_t page_index;
-
-    uint8_t *page_buffer_a;
-    uint8_t *page_buffer_b;
 
     switch (state) {
 
@@ -119,22 +127,23 @@ void svc_display_task(void) {
         break;
 
     case STATE_RUN:
-        /// TODO: Ping-pong buffer would be better than double buffer.
-        //
-        // Send single page per task invocation.
-        page_buffer_a = g_frame_buffer_a + page_index * LCD_COLUMNS;
-        page_buffer_b = g_frame_buffer_b + page_index * LCD_COLUMNS;
+        // Send at most one page per task invocation.
+        for (int i = 0; i < LCD_PAGES && g_dirty_pages; i++) {
 
-        if (memcmp(page_buffer_a, page_buffer_b, LCD_COLUMNS)) {
+            uint32_t page = page_index;
+            page_index = (page_index + 1) & (LCD_PAGES - 1);
 
-            /// TODO: Is DMA faster?
-            memcpy(page_buffer_b, page_buffer_a, LCD_COLUMNS);
-            dev_lcd_set_page(page_index, page_buffer_b);
-        }
-        page_index++;
+            if (g_dirty_pages & (1 << page)) {
 
-        if (page_index >= 8) {
-            page_index = 0;
+                g_dirty_pages &= ~(1 << page);
+
+                // Often redrawn with the same content.
+                if (_page_update(page)) {
+                    dev_lcd_set_page(page,
+                                     g_frame_buffer_b + page * LCD_COLUMNS);
+                    break;
+                }
+            }
         }
         break;
 
@@ -153,74 +162,66 @@ void svc_display_task(void) {
 
 void svc_display_put_pixel(uint16_t pos_x, uint16_t pos_y, bool state) {
 
-    // Calculate pixel location in buffer.
-    // uint16_t column_index = pos_x;
-    // uint16_t page_index = pos_y >> 3;
-    // uint16_t byte_index = column_index + (128 * page_index);
+    if (pos_x >= LCD_COLUMNS || pos_y >= LCD_ROWS) {
+        return;
+    }
 
-    uint16_t byte_index = pos_x + ((pos_y >> 3) << 7);
-    uint16_t bit_index = pos_y & 7;
+    uint32_t page = pos_y >> 3;
+    uint8_t *byte = &g_frame_buffer_a[pos_x + (page << 7)];
+    uint8_t bit = 1 << (pos_y & 7);
 
-    // Get current byte from frame buffer.
-    uint8_t byte = g_frame_buffer_a[byte_index];
+    *byte = state ? *byte | bit : *byte & ~bit;
 
-    // Set pixel bit and write to frame buffer.
-    g_frame_buffer_a[byte_index] =
-        (byte & ~(1UL << bit_index)) | (state << bit_index);
-
-    /// TODO: Is this any faster?
-    ///         Are reads and conditionals faster than writes?
-    ///             Is it worth testing if byte differs
-    ///             before writing?
-    ///             (Probably not, if cache enabled.)
-    //
-    // Get current byte from frame buffer.
-    // uint8_t *byte = &g_frame_buffer[byte_index];
-    //
-    // if ((*byte & ~(1UL << bit_index)) != (state << bit_index)) {
-    //     // Set pixel bit and write to frame buffer.
-    //     g_frame_buffer[byte_index] =
-    //         (*byte & ~(1UL << bit_index)) | (state << bit_index);
-    // }
+    g_dirty_pages |= 1 << page;
 }
 
+/*
+ * Fill rectangle, end coordinates are included.
+ *
+ * As before, state is inverted with respect to `svc_display_put_pixel`:
+ * true clears the bits and false sets them.
+ */
 int8_t svc_display_fill_frame(uint16_t x_start, uint16_t y_start,
                               uint16_t x_end, uint16_t y_end, bool state) {
 
-    /// TODO: Handle partial bytes.
-
-    uint8_t fill;
-    uint16_t length;
-
-    // uint8_t partial_start = y_start & 7;
-    // uint8_t partial_end = y_end & 7;
-
-    uint16_t byte_start = x_start + ((y_start >> 3) << 7);
-    uint16_t byte_end = x_end + ((y_end >> 3) << 7);
-
-    if (state) {
-        fill = 0;
-    } else {
-        fill = 0xff;
-        // partial_start = ~partial_start;
-        // partial_end = ~partial_end;
+    if (x_end >= LCD_COLUMNS) {
+        x_end = LCD_COLUMNS - 1;
+    }
+    if (y_end >= LCD_ROWS) {
+        y_end = LCD_ROWS - 1;
+    }
+    if (x_start > x_end || y_start > y_end) {
+        return -1;
     }
 
-    /// TODO: This does not work.
-    //
-    // if (partial_start) {
-    //     memset(g_frame_buffer_a + byte_start, partial_start, 128 - x_start);
-    //     byte_start += 128;
-    // }
-    //
-    // if (partial_end) {
-    //     byte_end -= 128;
-    //     memset(g_frame_buffer_a + byte_end, partial_end, 128 - x_end);
-    // }
+    uint32_t page_start = y_start >> 3;
+    uint32_t page_end = y_end >> 3;
 
-    length = (byte_end + 1) - byte_start;
+    for (uint32_t page = page_start; page <= page_end; page++) {
 
-    memset(g_frame_buffer_a + byte_start, fill, length);
+        // Only touch rows inside rectangle.
+        uint8_t mask = 0xff;
+
+        if (page == page_start) {
+            mask &= 0xff << (y_start & 7);
+        }
+        if (page == page_end) {
+            mask &= 0xff >> (7 - (y_end & 7));
+        }
+
+        uint8_t *row = &g_frame_buffer_a[page << 7];
+
+        if (mask == 0xff) {
+            memset(row + x_start, state ? 0x00 : 0xff, x_end - x_start + 1);
+
+        } else {
+            for (uint32_t x = x_start; x <= x_end; x++) {
+                row[x] = state ? row[x] & ~mask : row[x] | mask;
+            }
+        }
+
+        g_dirty_pages |= 1 << page;
+    }
 
     return 0;
 }
@@ -239,6 +240,9 @@ static t_status _display_init(void) {
 
     dev_lcd_init();
 
+    svc_event_subscribe(SVC_EVENT_PUT_PIXEL, _pixel_listener);
+    svc_event_subscribe(SVC_EVENT_FILL_FRAME, _frame_listener);
+
     for (page_index = 0; page_index < 8; page_index++) {
 
         page_buffer = g_frame_buffer_b + page_index * LCD_COLUMNS;
@@ -246,6 +250,41 @@ static t_status _display_init(void) {
     }
 
     return SUCCESS;
+}
+
+// Copy changes to back buffer, true if page has to be sent.
+static bool _page_update(uint32_t page_index) {
+
+    uint32_t *front =
+        (uint32_t *)(g_frame_buffer_a + page_index * LCD_COLUMNS);
+    uint32_t *back = (uint32_t *)(g_frame_buffer_b + page_index * LCD_COLUMNS);
+
+    uint32_t changed = 0;
+
+    for (int i = 0; i < LCD_COLUMNS / 4; i++) {
+
+        uint32_t word = front[i];
+
+        changed |= word ^ back[i];
+        back[i] = word;
+    }
+
+    return changed != 0;
+}
+
+static void _pixel_listener(const t_event *event) {
+
+    const t_pixel *pixel = (const t_pixel *)event->data;
+
+    svc_display_put_pixel(pixel->x, pixel->y, pixel->state);
+}
+
+static void _frame_listener(const t_event *event) {
+
+    const t_frame *frame = (const t_frame *)event->data;
+
+    svc_display_fill_frame(frame->x_start, frame->y_start, frame->x_end,
+                           frame->y_end, frame->state);
 }
 
 /*----- End of file --------------------------------------------------*/

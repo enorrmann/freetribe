@@ -72,6 +72,8 @@ typedef struct {
     void (*tx_callback)(void);
     void (*rx_callback)(void);
 
+    volatile uint32_t errors;
+
     bool initialised;
 
 } t_spi;
@@ -164,6 +166,12 @@ void per_spi_set_data_format(t_spi_format *format) {
     SPICharLengthSet(g_base_address[format->instance], format->char_length,
                      format->index);
 
+    // ENA is ignored unless this is set, even if the pin is configured.
+    // Timeout (C2EDELAY) is left at 0, which waits for as long as it takes.
+    if (format->wait_enable) {
+        SPIWaitEnable(g_base_address[format->instance], format->index);
+    }
+
     /// TODO: Investigate SPI timings using logic analyser.
 }
 
@@ -193,7 +201,7 @@ void per_spi_chip_format(uint8_t instance, uint8_t data_format,
 ///             with GPIO tested in device layer above.
 ///
 //
-void per_spi1_tx_wait(uint8_t *buffer, uint32_t length) {
+void per_spi1_tx_wait(const uint8_t *buffer, uint32_t length) {
 
     if (buffer != NULL) {
         while (SPIIntStatus(SPI1_BASE, SPI_RECV_INT))
@@ -222,36 +230,85 @@ void per_spi1_tx_wait(uint8_t *buffer, uint32_t length) {
                 SPIDataReceive(SPI1_BASE);
             }
         }
+
+        // Last byte may still be on the wire. Leave the receiver empty, or
+        // the first interrupt driven transfer starts one byte out of step.
+        for (int i = 0; i < 1000; i++) {
+            if (SPIIntStatus(SPI1_BASE, SPI_RECV_INT)) {
+                SPIDataReceive(SPI1_BASE);
+            }
+        }
     }
 }
 
 void per_spi_tx_int(uint8_t instance, uint8_t *buffer, uint32_t length) {
 
-    g_spi[instance].tx_buffer = buffer;
-    g_spi[instance].tx_length = length;
+    if (buffer != NULL && length != 0) {
 
-    // Enable TX interrupt.
-    SPIIntEnable(g_spi[instance].address, SPI_TRANSMIT_INT);
+        g_spi[instance].tx_buffer = buffer;
+        g_spi[instance].tx_length = length;
+
+        // Enable TX interrupt.
+        SPIIntEnable(g_spi[instance].address, SPI_TRANSMIT_INT);
+    }
 }
 
+/*
+ * Full duplex transfer, a single interrupt for each byte.
+ *
+ * Next byte is only written after the previous one was received, so it is
+ * not possible to overrun the receiver. Buffers must remain valid until
+ * the receive callback.
+ */
 void per_spi_trx_int(uint8_t instance, uint8_t *tx_buffer, uint8_t *rx_buffer,
                      uint32_t length) {
 
-    if (tx_buffer != NULL && tx_buffer != NULL && length != 0) {
-        g_spi[instance].tx_buffer = tx_buffer;
-        g_spi[instance].rx_buffer = rx_buffer;
-        g_spi[instance].tx_length = length;
-        g_spi[instance].rx_length = length;
+    t_spi *spi = &g_spi[instance];
 
-        /// TODO: Error interrupts should be enabled in init function.
-        ///         Should probably always remain enabled.
-        //
-        // Enable interrupts.
-        SPIIntEnable(g_spi[instance].address, SPI_TRANSMIT_INT | SPI_RECV_INT |
-                                                  SPI_TIMEOUT_INT |
-                                                  SPI_DESYNC_SLAVE_INT);
+    if (tx_buffer != NULL && rx_buffer != NULL && length != 0) {
+
+        uint8_t byte = *tx_buffer++;
+
+        spi->tx_buffer = tx_buffer;
+        spi->rx_buffer = rx_buffer;
+        spi->tx_length = length - 1;
+        spi->rx_length = length;
+
+        SPIIntEnable(spi->address,
+                     SPI_RECV_INT | SPI_TIMEOUT_INT | SPI_DESYNC_SLAVE_INT);
+
+        // Transmitter is always empty here.
+        SPITransmitData1(spi->address, byte);
     }
 }
+
+/*
+ * Blocking transmit, returns after the last bit left the shift register.
+ *
+ * At LCD speed this takes less CPU time than one interrupt for each byte.
+ */
+void per_spi_tx_poll(uint8_t instance, const uint8_t *buffer,
+                     uint32_t length) {
+
+    uint32_t address = g_spi[instance].address;
+
+    // Drop anything left by previous transfers.
+    if (SPIIntStatus(address, SPI_RECV_INT)) {
+        SPIDataReceive(address);
+    }
+
+    while (length--) {
+
+        SPITransmitData1(address, *buffer++);
+
+        while (!SPIIntStatus(address, SPI_RECV_INT))
+            ;
+
+        SPIDataReceive(address);
+    }
+}
+
+uint32_t per_spi_errors(uint8_t instance) { return g_spi[instance].errors; }
 
 /// TODO: Do these non-interrupt functions work
 ///       if interrupts are not enabled?
@@ -341,12 +398,11 @@ static inline void _spi_isr(t_spi *spi) {
         // Tx interrupt.
         case SPI_TX_BUF_EMPTY:
 
-            /// TODO: This test of length may not be necessary
-            ///       as interrupt is only enabled if length > 0.
-            //
-            if (spi->tx_length--) {
+            if (spi->tx_length) {
+
                 // Write byte to SPI
                 SPITransmitData1(spi->address, *spi->tx_buffer++);
+                spi->tx_length--;
 
                 if (spi->tx_length == 0) {
                     // Disable the Tx interrupt if buffer is empty.
@@ -360,30 +416,49 @@ static inline void _spi_isr(t_spi *spi) {
             break;
 
         // Rx interrupt.
-        case SPI_RECV_FULL:
+        case SPI_RECV_FULL: {
 
-            if (spi->rx_length--) {
-                // Read byte from SPI
-                *spi->rx_buffer++ = SPIDataReceive(spi->address);
+            // Reading buffer also clears interrupt.
+            uint8_t byte = SPIDataReceive(spi->address);
+
+            if (spi->rx_length) {
+
+                *spi->rx_buffer++ = byte;
+                spi->rx_length--;
 
                 if (spi->rx_length == 0) {
-                    // Disable the Rx interrupt if buffer full.
-                    SPIIntDisable(spi->address, SPI_RECV_INT);
 
                     if (spi->rx_callback != NULL) {
                         spi->rx_callback();
                     }
+
+                    if (spi->rx_length == 0) {
+                        // Callback did not start another transfer.
+                        SPIIntDisable(spi->address, SPI_RECV_INT);
+                    }
+
+                } else if (spi->tx_length) {
+
+                    SPITransmitData1(spi->address, *spi->tx_buffer++);
+                    spi->tx_length--;
                 }
             }
             break;
+        }
 
-        /// TODO: Interrogate source of error and trigger callback.
-        case SPI_ERR:
+        case SPI_ERR: {
+            // Count and clear, this used to hang the kernel.
+            uint32_t flags =
+                SPIIntStatus(spi->address, SPI_TIMEOUT_INT | SPI_DESYNC_SLAVE_INT |
+                                               SPI_PARITY_ERR_INT |
+                                               SPI_BIT_ERR_INT |
+                                               SPI_DATALEN_ERR_INT |
+                                               SPI_RECV_OVERRUN_INT);
 
-            while (true)
-                ;
-
+            SPIIntStatusClear(spi->address, flags);
+            spi->errors++;
             break;
+        }
 
         default:
             break;

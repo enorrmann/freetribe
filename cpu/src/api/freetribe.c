@@ -59,6 +59,8 @@ under the terms of the GNU Affero General Public License as published by
 
 /*----- Extern function implementations ------------------------------*/
 
+void ft_init(void) {}
+
 // Tick API
 //
 /**
@@ -147,7 +149,7 @@ void ft_printf(const char *format, ...) {
 
     va_start(ap, format);
 
-    vsprintf(str, format, ap);
+    vsnprintf(str, sizeof(str), format, ap);
     svc_midi_send_string(str);
 
     va_end(ap);
@@ -283,6 +285,18 @@ void ft_register_dsp_callback(uint8_t msg_type, uint8_t msg_id,
                               void *callback) {
 
     svc_dsp_register_callback(msg_type, msg_id, callback);
+}
+
+// Event API
+//
+t_status ft_event_subscribe(e_event_id id, t_listener listener) {
+
+    return svc_event_subscribe(id, listener);
+}
+
+t_status ft_event_unsubscribe(e_event_id id, t_listener listener) {
+
+    return svc_event_unsubscribe(id, listener);
 }
 
 /**

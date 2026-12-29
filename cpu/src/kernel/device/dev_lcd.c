@@ -84,7 +84,6 @@ typedef enum { COMMAND, DATA } t_lcd_mode;
 
 static void _lcd_command(uint8_t command);
 static void _lcd_mode(t_lcd_mode mode);
-static void _lcd_tx(uint8_t *p_tx, uint32_t len);
 static void _lcd_tx(uint8_t *buffer, uint32_t length);
 
 /*----- Extern function implementations ------------------------------*/
@@ -96,7 +95,7 @@ void dev_lcd_init(void) {
         .int_channel = LCD_SPI_INT_CHANNEL,
         .int_level = LCD_SPI_INT_LEVEL,
         .pin_func = LCD_SPI_PIN_FUNC,
-        .int_enable = true,
+        .int_enable = false,
     };
 
     per_spi_init(&config);
@@ -132,7 +131,7 @@ void dev_lcd_init(void) {
     uint8_t lcd_init_cmd[] = {0xa2, 0xa0, 0xc8, 0x40, 0x2f, 0xf8, 0x00,
                               0x25, 0x81, 0x22, 0xa4, 0xa6, 0xaf};
 
-    _lcd_tx(lcd_init_cmd, sizeof((lcd_init_cmd)));
+    _lcd_tx(lcd_init_cmd, sizeof(lcd_init_cmd));
 }
 
 // True sets reset pin low.
@@ -205,12 +204,13 @@ void dev_lcd_set_backlight(bool red, bool green, bool blue) {
 
 static void _lcd_tx(uint8_t *buffer, uint32_t length) {
 
-    /// TODO: DMA frame buffer.
+    // Polled. Data/command pin must not change until the last bit is out,
+    // and an interrupt for each byte costs more than the byte itself.
 
     per_spi_chip_format(LCD_SPI, LCD_SPI_DATA_FORMAT, LCD_SPI_CHIP_SELECT,
                         LCD_SPI_CSHOLD);
 
-    per_spi_tx_int(LCD_SPI, buffer, length);
+    per_spi_tx_poll(LCD_SPI, buffer, length);
 }
 
 static void _lcd_mode(t_lcd_mode mode) { per_gpio_set(8, 1, mode); }

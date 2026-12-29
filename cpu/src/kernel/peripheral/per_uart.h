@@ -85,6 +85,12 @@ void per_uart_transmit_int(uint8_t instance, uint8_t *buffer, uint32_t length);
 void per_uart_receive(uint8_t instance, uint8_t *buffer, uint32_t length);
 void per_uart_receive_int(uint8_t instance, uint8_t *buffer, uint32_t length);
 
+/// Bytes still expected by the current `per_uart_receive_int`.
+uint32_t per_uart_receive_remaining(uint8_t instance);
+
+/// Count of overrun, parity, framing and break errors since boot.
+uint32_t per_uart_receive_errors(uint8_t instance);
+
 void per_uart_terminate(uint8_t instance);
 
 #ifdef __cplusplus

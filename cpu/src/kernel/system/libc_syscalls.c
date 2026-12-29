@@ -55,8 +55,6 @@ under the terms of the GNU Affero General Public License as published by
 
 /*----- Macros -------------------------------------------------------*/
 
-#define STACK_BUFFER 65536 // Reserved stack space in bytes.
-
 /*----- Typedefs -----------------------------------------------------*/
 
 /*----- Static variable definitions ----------------------------------*/
@@ -67,30 +65,24 @@ under the terms of the GNU Affero General Public License as published by
 
 /*----- Extern function implementations ------------------------------*/
 
-/// TODO: This doesn't really fit what we have in cpu.lds.
-//
 // https://www.embecosm.com/appnotes/ean9/ean9-howto-newlib-1.0.html
 void *_sbrk(int nbytes) {
 
-    // Symbol defined by linker map.
-    extern int end;        // Start of free memory (as symbol).
-    extern int _stack_low; // End of free memory.
+    // Limits of heap section, defined by linker script.
+    extern char _heap_start;
+    extern char _heap_end;
 
-    static void *stack_low =
-        (void *)&_stack_low; // Lowest address of stack section.
+    static char *heap_ptr = &_heap_start;
 
-    // The statically held previous end of the heap, with its initialization.
-    static void *heap_ptr = (void *)&end; // Previous end.
-
-    if ((stack_low - (heap_ptr + nbytes)) > STACK_BUFFER) {
-        void *base = heap_ptr;
-        heap_ptr += nbytes;
-
-        return base;
-    } else {
+    if (nbytes > &_heap_end - heap_ptr) {
         errno = ENOMEM;
         return (void *)-1;
     }
+
+    void *base = heap_ptr;
+    heap_ptr += nbytes;
+
+    return base;
 }
 
 int _write(int file, char *buffer, int length) {
@@ -101,7 +93,7 @@ int _write(int file, char *buffer, int length) {
     if ((file != STDOUT_FILENO) && (file != STDERR_FILENO)) {
 
         errno = EBADF;
-        result = -1;
+        return -1;
     }
 
     while (length--) {

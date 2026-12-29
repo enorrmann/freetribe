@@ -51,6 +51,21 @@ struct ring_buffer {
 
 static struct ring_buffer _rb[RING_BUFFER_MAX];
 
+// Order of buffer and index accesses matters to the other context, which
+// is an interrupt on the same core, so a compiler barrier is enough.
+#define BARRIER() asm volatile("" : : : "memory")
+
+// Most queues hold single bytes, where a call to memcpy costs more than
+// the rest of the function.
+static inline void _copy(uint8_t *dest, const uint8_t *src, size_t length) {
+
+    if (length == 1) {
+        *dest = *src;
+    } else {
+        memcpy(dest, src, length);
+    }
+}
+
 static int _ring_buffer_full(struct ring_buffer *rb);
 static int _ring_buffer_empty(struct ring_buffer *rb);
 
@@ -102,7 +117,8 @@ int ring_buffer_put(rbd_t rbd, const void *data) {
     if ((rbd < RING_BUFFER_MAX) && (_ring_buffer_full(&_rb[rbd]) == 0)) {
         const size_t offset =
             (_rb[rbd].head & (_rb[rbd].n_elem - 1)) * _rb[rbd].s_elem;
-        memcpy(&(_rb[rbd].buf[offset]), data, _rb[rbd].s_elem);
+        _copy(&(_rb[rbd].buf[offset]), data, _rb[rbd].s_elem);
+        BARRIER();
         _rb[rbd].head++;
 
         result = SUCCESS;
@@ -124,7 +140,8 @@ int ring_buffer_put_force(rbd_t rbd, const void *data) {
 
         const size_t offset =
             (_rb[rbd].head & (_rb[rbd].n_elem - 1)) * _rb[rbd].s_elem;
-        memcpy(&(_rb[rbd].buf[offset]), data, _rb[rbd].s_elem);
+        _copy(&(_rb[rbd].buf[offset]), data, _rb[rbd].s_elem);
+        BARRIER();
         _rb[rbd].head++;
 
         result = result != WARNING ? SUCCESS : WARNING;
@@ -145,7 +162,8 @@ int ring_buffer_get(rbd_t rbd, void *data) {
     if ((rbd < RING_BUFFER_MAX) && (_ring_buffer_empty(&_rb[rbd]) == 0)) {
         const size_t offset =
             (_rb[rbd].tail & (_rb[rbd].n_elem - 1)) * _rb[rbd].s_elem;
-        memcpy(data, &(_rb[rbd].buf[offset]), _rb[rbd].s_elem);
+        _copy(data, &(_rb[rbd].buf[offset]), _rb[rbd].s_elem);
+        BARRIER();
         _rb[rbd].tail++;
 
         result = SUCCESS;
@@ -166,3 +184,8 @@ static int _ring_buffer_empty(struct ring_buffer *rb) {
 int rb_data_ready(rbd_t rbd) { return !_ring_buffer_empty(&_rb[rbd]); }
 
 int rb_buffer_full(rbd_t rbd) { return _ring_buffer_full(&_rb[rbd]); }
+
+uint32_t ring_buffer_count(rbd_t rbd) {
+
+    return _rb[rbd].head - _rb[rbd].tail;
+}

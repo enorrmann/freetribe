@@ -114,6 +114,20 @@
 @
 start:
 @
+@ Loader wrote this program through the data cache and jumped to it without
+@ cache maintenance. Make sure instruction fetches see what was written.
+@ Harmless if caches are off.
+@
+Clean_DCache:
+         MRC   p15, 0, r15, c7, c10, 3         @ test and clean, sets flags
+         BNE   Clean_DCache
+         MOV   r0, #0
+         MCR   p15, 0, r0, c7, c10, 4          @ drain write buffer
+         MCR   p15, 0, r0, c7, c5, 0           @ invalidate instruction cache
+         NOP
+         NOP
+
+@
 @ Set up the Stack for Undefined mode
 @
          LDR   r0, =_stack                     @ Read the stack address
@@ -184,13 +198,13 @@ Heap_Loop:
 @
 Paint_Stack_Section:
 
-         LDR   r0, =_stack                     @ Start address of stack
+         LDR   r0, =(_stack - 0x04)            @ Start address of stack
          LDR   r1, =(_stack_low)               @ Lowest address of stack
          LDR   r2, paint
 Stack_Loop: 
          STR   r2, [r0], #-4                   @ Paint one word in stack
          CMP   r0, r1
-         BGT   Stack_Loop                      @ Paint until lowest address of stack
+         BGE   Stack_Loop                      @ Paint until lowest address of stack
 
 @
 @ Enter the start_boot function. The execution still happens in system mode

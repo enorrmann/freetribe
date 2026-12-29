@@ -196,6 +196,9 @@ static t_midi_event_callback g_callbacks[EVT_MAX] = {0};
 // System exclusive callback.
 static t_midi_sysex_callback g_sysex_callback;
 
+// Optional observer of control change messages.
+static t_midi_event_callback g_cc_monitor;
+
 // The null event callback is used by default for all events.
 static void null_event_cb(char channel, char a, char b) {
     // Do nothing. The invoke_callback() function will properly implement the
@@ -229,9 +232,17 @@ static inline void invoke_callback(int evt) {
         // Invoke the callback.
         (g_callbacks[evt])(g_current_channel, g_data_byte_one, g_data_byte_two);
 
-        // Clear data state
-        g_data_byte_one = 0;
-        g_data_byte_two = 0;
+        if (evt == EVT_CHAN_CONTROL_CHANGE && g_cc_monitor) {
+            g_cc_monitor(g_current_channel, g_data_byte_one, g_data_byte_two);
+        }
+
+        // Real-time messages may arrive between the data bytes of another
+        // message, which must continue as if nothing happened.
+        if (evt > EVT_SYS_REALTIME_RESET) {
+            // Clear data state
+            g_data_byte_one = 0;
+            g_data_byte_two = 0;
+        }
     }
 }
 
@@ -301,7 +312,8 @@ static t_status rx_status_sys_common_byte(char byte) {
         // Only invoke callback if sysex data bytes received.
         if (g_sysex_byte_count) {
             invoke_callback(EVT_SYS_EXCLUSIVE);
-        };
+            g_sysex_byte_count = 0;
+        }
         g_state = STATE_WAITING_FOR_STATUS;
         break;
     }
@@ -490,7 +502,11 @@ t_status midi_init_fsm() {
 
 t_status midi_register_event_handler(event_type evt, t_midi_event_callback cb) {
     // System exclusive callback uses separate function.
-    if (cb && evt != EVT_SYS_EXCLUSIVE) {
+    if ((unsigned)evt >= EVT_MAX) {
+        return E_MIDI_BAD_EVENT_HANDLER;
+    }
+
+    if (cb) {
         g_callbacks[evt] = cb;
     } else {
         g_callbacks[evt] = null_event_cb;
@@ -498,6 +514,9 @@ t_status midi_register_event_handler(event_type evt, t_midi_event_callback cb) {
 
     return 0;
 }
+
+// Called for every control change, in addition to the event handler.
+void midi_register_cc_monitor(t_midi_event_callback cb) { g_cc_monitor = cb; }
 
 // Register callback for system exclusive messages.
 t_status midi_register_sysex_handler(t_midi_sysex_callback cb) {

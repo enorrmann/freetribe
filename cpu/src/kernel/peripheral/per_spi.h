@@ -111,6 +111,9 @@ typedef struct {
     uint32_t freq;
     uint8_t char_length;
     uint8_t ena_timeout;
+
+    // Hold each character until slave pulls ENA low.
+    bool wait_enable;
 } t_spi_format;
 
 /*----- Extern variable declarations ---------------------------------*/
@@ -131,10 +134,15 @@ void per_spi_chip_format(uint8_t instance, uint8_t data_format,
 void per_spi_register_callback(uint8_t instance, t_spi_event event,
                                void (*callback)());
 
+void per_spi_tx_poll(uint8_t instance, const uint8_t *buffer, uint32_t length);
+
+/// Count of timeout, desync and overrun errors since boot.
+uint32_t per_spi_errors(uint8_t instance);
+
 void per_spi_tx(uint32_t, uint8_t *, uint32_t);
 void per_spi_rx(uint32_t, uint8_t *, uint32_t);
 
-void per_spi1_tx_wait(uint8_t *buffer, uint32_t length);
+void per_spi1_tx_wait(const uint8_t *buffer, uint32_t length);
 #ifdef __cplusplus
 }
 #endif

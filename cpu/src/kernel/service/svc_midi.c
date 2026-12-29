@@ -38,10 +38,12 @@ under the terms of the GNU Affero General Public License as published by
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "dev_trs.h"
 
 #include "ft_error.h"
+#include "svc_event.h"
 #include "svc_midi.h"
 
 #include "midi_fsm.h"
@@ -60,6 +62,7 @@ typedef enum { STATE_INIT, STATE_RUN, STATE_ERROR } t_midi_task_state;
 
 static t_status _midi_init(void);
 static void _midi_out(uint8_t midi_byte);
+static void _cc_monitor(char chan, char index, char value);
 
 /*----- Extern function implementations ------------------------------*/
 
@@ -80,8 +83,19 @@ void svc_midi_task(void) {
         break;
 
     case STATE_RUN:
-        // Fetch and parse single MIDI byte.
-        if (dev_trs_rx_dequeue(&midi_byte) == SUCCESS) {
+        // Parse everything received since last time.
+        while (dev_trs_rx_dequeue(&midi_byte) == SUCCESS) {
+
+            // Raw stream, for listeners which do not speak MIDI.
+            if (svc_event_has_listener(SVC_EVENT_TRS_DATA_RX)) {
+
+                t_event event = {.id = SVC_EVENT_TRS_DATA_RX,
+                                 .len = sizeof(midi_byte),
+                                 .data = &midi_byte};
+
+                svc_event_publish(&event);
+            }
+
             midi_receive_byte(midi_byte);
         }
         // No error if MIDI message not available.
@@ -124,12 +138,17 @@ void svc_midi_send_cc(uint8_t chan, uint8_t idx, uint8_t val) {
 
 void svc_midi_send_string(char *text) {
 
+    // Drop whole message if it does not fit. Losing part of it would leave
+    // an open SysEx, and everything that follows is ignored by receiver.
+    if (strlen(text) + 2 > dev_trs_tx_free()) {
+        return;
+    }
+
     _midi_out(0xf0);
 
     while (*text) {
-        _midi_out(*text++);
+        _midi_out(*text++ & 0x7f);
     }
-
     _midi_out(0xf7);
 }
 
@@ -157,6 +176,8 @@ static t_status _midi_init(void) {
 
         midi_register_sysex_handler((t_midi_sysex_callback)sysex_parse);
 
+        midi_register_cc_monitor(_cc_monitor);
+
         // Do any other initialisation.
         result = SUCCESS;
     }
@@ -164,11 +185,16 @@ static t_status _midi_init(void) {
     return result;
 }
 
-static void _midi_tx_buffer(uint8_t *data, uint32_t length) {
+static void _cc_monitor(char chan, char index, char value) {
 
-    while (length--) {
+    if (svc_event_has_listener(SVC_EVENT_MIDI_CC_RX)) {
 
-        dev_trs_tx_enqueue(data++);
+        uint8_t data[] = {chan, index, value};
+
+        t_event event = {
+            .id = SVC_EVENT_MIDI_CC_RX, .len = sizeof(data), .data = data};
+
+        svc_event_publish(&event);
     }
 }
 

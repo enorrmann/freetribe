@@ -67,6 +67,8 @@ static bool g_delay_ready = false;
 
 /*----- Static function prototypes -----------------------------------*/
 
+static inline uint32_t _count_delta(uint32_t start, uint32_t now);
+
 /*----- Extern function implementations ------------------------------*/
 
 /// TODO: Init functions should return status code.
@@ -90,34 +92,24 @@ bool delay_ready(void) { return g_delay_ready; }
 
 void delay_block_us(uint32_t time) {
 
-    uint32_t start_count = 0;
-    uint32_t current_count = 0;
-    uint32_t delta = 0;
-    uint32_t elapsed_cycles = 0;
-    uint32_t elapsed_us = 0;
+    uint32_t start = delay_get_current_count();
 
-    start_count = delay_get_current_count();
+    // Whole seconds first, so that cycle count fits 32 bits.
+    while (time) {
 
-    while (elapsed_us < time) {
+        uint32_t us = time > 1000000 / 2 ? 1000000 / 2 : time;
+        uint32_t cycles = us * CYCLES_PER_US;
+        uint32_t elapsed = 0;
 
-        current_count = delay_get_current_count();
+        while (elapsed < cycles) {
 
-        if (current_count >= start_count) {
-            delta = current_count - start_count;
+            uint32_t now = delay_get_current_count();
 
-        } else {
-            delta = (DELAY_PERIOD - start_count) + current_count + 1;
+            elapsed += _count_delta(start, now);
+            start = now;
         }
 
-        elapsed_cycles += delta;
-
-        while (elapsed_cycles >= CYCLES_PER_US) {
-
-            elapsed_us++;
-            elapsed_cycles -= CYCLES_PER_US;
-        }
-
-        start_count = current_count;
+        time -= us;
     }
 }
 
@@ -143,21 +135,14 @@ bool delay_us(t_delay_state *state) {
 
             current_count = delay_get_current_count();
 
-            if (current_count >= state->start_time) {
-                delta = current_count - state->start_time;
+            state->elapsed_cycles +=
+                _count_delta(state->start_time, current_count);
 
-            } else {
-                delta = (DELAY_PERIOD - state->start_time) + current_count + 1;
-            }
+            // Compiles to a single UMULL, there is no divide instruction.
+            delta = state->elapsed_cycles / CYCLES_PER_US;
 
-            state->elapsed_cycles += delta;
-
-            /// TODO: Optimise.
-
-            while (state->elapsed_cycles >= CYCLES_PER_US) {
-                state->elapsed_us++;
-                state->elapsed_cycles -= CYCLES_PER_US;
-            }
+            state->elapsed_us += delta;
+            state->elapsed_cycles -= delta * CYCLES_PER_US;
 
             state->start_time = current_count;
 
@@ -187,10 +172,19 @@ uint32_t delay_get_current_count(void) { return timer_count_get(DELAY_TIMER); }
 /// TODO: Get elapsed time.
 
 void delay_cycles(uint32_t count) {
-    while (count--)
-        ;
+
+    // Without the barrier this loop is removed when optimising.
+    while (count--) {
+        asm volatile("" : : : "memory");
+    }
 }
 
 /*----- Static function implementations ------------------------------*/
+
+// Timer counts from 0 to DELAY_PERIOD, then wraps.
+static inline uint32_t _count_delta(uint32_t start, uint32_t now) {
+
+    return now >= start ? now - start : (DELAY_PERIOD - start) + now + 1;
+}
 
 /*----- End of file --------------------------------------------------*/

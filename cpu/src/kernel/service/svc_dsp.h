@@ -90,6 +90,10 @@ void svc_dsp_get_module_param(uint16_t module_id, uint16_t param_index);
 
 void svc_dsp_get_port_state(void);
 bool svc_dsp_ready(void);
+bool svc_dsp_alive(void);
+
+uint32_t svc_dsp_dropped(void);
+uint32_t svc_dsp_pending(void);
 
 void svc_dsp_get_profile(void);
 

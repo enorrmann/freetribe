@@ -43,6 +43,8 @@ extern "C" {
 
 /*----- Includes -----------------------------------------------------*/
 
+#include <stdint.h>
+
 /*----- Macros -------------------------------------------------------*/
 
 /*----- Typedefs -----------------------------------------------------*/
@@ -53,7 +55,12 @@ extern "C" {
 
 void svc_system_task(void);
 void svc_system_print(char *text);
-void svc_system_register_print_callback(void (*callback)());
+void svc_system_register_print_callback(void (*callback)(char *));
+
+/// Mask IRQ, returns previous state for `svc_system_exit_critical`. Nestable.
+uint32_t svc_system_enter_critical(void);
+void svc_system_exit_critical(uint32_t state);
+
 void svc_system_shutdown(void);
 
 #ifdef __cplusplus

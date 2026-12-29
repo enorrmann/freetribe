@@ -44,10 +44,13 @@ under the terms of the GNU Affero General Public License as published by
 #include "svc_delay.h"
 #include "svc_display.h"
 #include "svc_dsp.h"
+#include "svc_event.h"
 #include "svc_midi.h"
 #include "svc_panel.h"
 #include "svc_system.h"
 #include "svc_systick.h"
+
+#include "knl_syscalls.h"
 
 /*----- Macros -------------------------------------------------------*/
 
@@ -130,6 +133,8 @@ void knl_register_user_tick_callback(uint32_t divisor, void (*callback)(void)) {
 
 static t_status _kernel_init(void) {
 
+    knl_syscalls_init();
+
     // System task only runs initialisation stage.
     svc_system_task();
 
@@ -165,17 +170,25 @@ static void _kernel_run(void) {
     svc_panel_task();
     svc_dsp_task();
     svc_midi_task();
+
+    // After the tasks that publish, before the one that draws.
+    svc_event_task();
+
     svc_display_task();
 
-    if (g_user_tick && p_user_tick_callback != NULL) {
-        (*p_user_tick_callback)();
+    if (g_user_tick) {
+        // Clear first, or a tick during the callback is lost.
         g_user_tick = false;
+
+        if (p_user_tick_callback != NULL) {
+            (*p_user_tick_callback)();
+        }
     }
 }
 
 static void _systick_callback(uint32_t systick) {
 
-    static uint8_t user_tick;
+    static uint32_t user_tick;
 
     // Set flag to run user tick callback.
     if (user_tick >= g_user_tick_div) {

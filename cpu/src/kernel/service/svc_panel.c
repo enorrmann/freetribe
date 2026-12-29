@@ -42,7 +42,9 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "dev_mcu.h"
 
+#include "svc_event.h"
 #include "svc_panel.h"
+#include "svc_systick.h"
 
 #include "ft_error.h"
 
@@ -92,6 +94,12 @@ static t_held_buttons_callback p_held_buttons_callback = NULL;
 static t_status _panel_init(void);
 static t_status _panel_parse(uint8_t *msg);
 
+static void _publish(e_event_id id, const void *data, uint8_t length);
+static void _handle_trigger(const uint8_t *msg);
+
+static void _led_listener(const t_event *event);
+static void _trigger_mode_listener(const t_event *event);
+
 /*----- Extern function implementations ------------------------------*/
 
 void svc_panel_task(void) {
@@ -110,9 +118,13 @@ void svc_panel_task(void) {
 
     case STATE_RUN:
 
-        if (dev_mcu_rx_dequeue(panel_msg) == SUCCESS) {
+        // Drain the queue, moving a knob sends bursts of messages.
+        while (dev_mcu_rx_dequeue(panel_msg) == SUCCESS) {
+            _publish(SVC_EVENT_MCU_DATA_RX, panel_msg, sizeof(panel_msg));
             _panel_parse(panel_msg);
         }
+
+        dev_mcu_resync(systick_get());
         // No error if MCU message not available.
         break;
 
@@ -131,44 +143,43 @@ void svc_panel_task(void) {
 
 void svc_panel_register_callback(t_panel_event event, void *callback) {
 
-    if (callback != NULL) {
-        switch (event) {
+    // Passing NULL clears the registration.
+    switch (event) {
 
-        case BUTTON_EVENT:
-            p_button_callback = (t_button_callback)callback;
-            break;
+    case BUTTON_EVENT:
+        p_button_callback = (t_button_callback)callback;
+        break;
 
-        case ENCODER_EVENT:
-            p_encoder_callback = (t_encoder_callback)callback;
-            break;
+    case ENCODER_EVENT:
+        p_encoder_callback = (t_encoder_callback)callback;
+        break;
 
-        case KNOB_EVENT:
-            p_knob_callback = (t_knob_callback)callback;
-            break;
+    case KNOB_EVENT:
+        p_knob_callback = (t_knob_callback)callback;
+        break;
 
-        case UNDEFINED_EVENT:
-            p_undefined_callback = (t_undefined_callback)callback;
-            break;
+    case UNDEFINED_EVENT:
+        p_undefined_callback = (t_undefined_callback)callback;
+        break;
 
-        case TRIGGER_EVENT:
-            p_trigger_callback = (t_trigger_callback)callback;
-            break;
+    case TRIGGER_EVENT:
+        p_trigger_callback = (t_trigger_callback)callback;
+        break;
 
-        case XY_PAD_EVENT:
-            p_xy_pad_callback = (t_xy_pad_callback)callback;
-            break;
+    case XY_PAD_EVENT:
+        p_xy_pad_callback = (t_xy_pad_callback)callback;
+        break;
 
-        case PANEL_ACK_EVENT:
-            p_panel_ack_callback = (t_panel_ack_callback)callback;
-            break;
+    case PANEL_ACK_EVENT:
+        p_panel_ack_callback = (t_panel_ack_callback)callback;
+        break;
 
-        case HELD_BUTTONS_EVENT:
-            p_held_buttons_callback = (t_held_buttons_callback)callback;
-            break;
+    case HELD_BUTTONS_EVENT:
+        p_held_buttons_callback = (t_held_buttons_callback)callback;
+        break;
 
-        default:
-            break;
-        }
+    default:
+        break;
     }
 }
 
@@ -223,6 +234,10 @@ void svc_panel_set_led(t_led_index led_index, uint8_t brightness) {
 
     uint8_t mcu_msg[5] = {0, 0, 0, 0, 0};
 
+    if (led_index >= LED_COUNT) {
+        return;
+    }
+
     mcu_msg[1] = led_index;
     mcu_msg[2] = brightness;
 
@@ -236,18 +251,11 @@ void svc_panel_set_led(t_led_index led_index, uint8_t brightness) {
 /// TODO: Toggle to specific brightness.
 void svc_panel_toggle_led(t_led_index led_index) {
 
-    uint8_t mcu_msg[5] = {0, 0, 0, 0, 0};
+    if (led_index < LED_COUNT) {
 
-    mcu_msg[1] = led_index;
-
-    if (g_led_current_brightness[led_index] != 0) {
-        mcu_msg[2] = 0x00;
-    } else {
-        mcu_msg[2] = 0xff;
+        svc_panel_set_led(led_index,
+                          g_led_current_brightness[led_index] ? 0x00 : 0xff);
     }
-
-    dev_mcu_tx_enqueue(mcu_msg);
-    g_led_current_brightness[led_index] = mcu_msg[2];
 }
 
 /*----- Static function implementations ------------------------------*/
@@ -274,9 +282,48 @@ static t_status _panel_init(void) {
 
     _panel_parse(panel_msg);
 
+    svc_event_subscribe(SVC_EVENT_PANEL_LED, _led_listener);
+    svc_event_subscribe(SVC_EVENT_PANEL_TRIGGER_MODE, _trigger_mode_listener);
+
     result = SUCCESS;
 
     return result;
+}
+
+// Only queue events which something is listening to.
+static void _publish(e_event_id id, const void *data, uint8_t length) {
+
+    if (svc_event_has_listener(id)) {
+
+        t_event event = {.id = id, .len = length, .data = (uint8_t *)data};
+
+        svc_event_publish(&event);
+    }
+}
+
+static void _handle_trigger(const uint8_t *msg) {
+
+    t_trigger trigger = {
+        .index = msg[1], .value = msg[3], .state = (bool)msg[4]};
+
+    if (p_trigger_callback != NULL) {
+        (p_trigger_callback)(trigger.index, trigger.value, trigger.state);
+    }
+
+    _publish(SVC_EVENT_PANEL_TRIGGER, &trigger, sizeof(trigger));
+}
+
+// Lets interrupt handlers set an LED by publishing an event.
+static void _led_listener(const t_event *event) {
+
+    const t_led *led = (const t_led *)event->data;
+
+    svc_panel_set_led(led->index, led->value);
+}
+
+static void _trigger_mode_listener(const t_event *event) {
+
+    svc_panel_set_trigger_mode(event->data[0]);
 }
 
 static t_status _panel_parse(uint8_t *msg) {
@@ -285,12 +332,19 @@ static t_status _panel_parse(uint8_t *msg) {
     static uint32_t held_buttons[2];
     uint32_t version;
 
+    t_button button;
+    t_encoder encoder;
+    t_knob knob;
+    t_touchpad touch;
+
     switch (msg[0]) {
 
     case BUTTON_EVENT:
         if (p_button_callback != NULL) {
             (p_button_callback)(msg[1], (bool)msg[2]);
         }
+        button = (t_button){.index = msg[1], .state = msg[2]};
+        _publish(SVC_EVENT_PANEL_BUTTON, &button, sizeof(button));
         result = SUCCESS;
         break;
 
@@ -298,20 +352,22 @@ static t_status _panel_parse(uint8_t *msg) {
         if (p_encoder_callback != NULL) {
             (p_encoder_callback)(msg[1], (int8_t)(msg[3]));
         }
+        encoder = (t_encoder){.index = msg[1], .value = (int8_t)msg[3]};
+        _publish(SVC_EVENT_PANEL_ENCODER, &encoder, sizeof(encoder));
         result = SUCCESS;
         break;
 
     case KNOB_EVENT:
         // In continuous mode, trigger pads use KNOB_EVENT message ID.
         if (msg[1] >= 0x11) {
-            if (p_trigger_callback != NULL) {
-                (p_trigger_callback)(msg[1], msg[3], (bool)msg[4]);
-            }
+            _handle_trigger(msg);
 
         } else {
             if (p_knob_callback != NULL) {
                 (p_knob_callback)(msg[1], msg[3]);
             }
+            knob = (t_knob){.index = msg[1], .value = msg[3]};
+            _publish(SVC_EVENT_PANEL_KNOB, &knob, sizeof(knob));
         }
         result = SUCCESS;
         break;
@@ -324,18 +380,18 @@ static t_status _panel_parse(uint8_t *msg) {
         break;
 
     case TRIGGER_EVENT:
-        if (p_trigger_callback != NULL) {
-            (p_trigger_callback)(msg[1], msg[3], (bool)msg[4]);
-        }
+        _handle_trigger(msg);
         result = SUCCESS;
         break;
 
     case XY_PAD_EVENT:
+        touch = (t_touchpad){.x = msg[1] << 8 | msg[2],
+                             .y = msg[3] << 8 | msg[4]};
+
         if (p_xy_pad_callback != NULL) {
-            uint32_t x = msg[1] << 8 | msg[2];
-            uint32_t y = msg[3] << 8 | msg[4];
-            (p_xy_pad_callback)(x, y);
+            (p_xy_pad_callback)(touch.x, touch.y);
         }
+        _publish(SVC_EVENT_PANEL_TOUCHPAD, &touch, sizeof(touch));
         result = SUCCESS;
         break;
 
@@ -346,6 +402,7 @@ static t_status _panel_parse(uint8_t *msg) {
         if (p_panel_ack_callback != NULL) {
             p_panel_ack_callback(version);
         }
+        _publish(SVC_EVENT_PANEL_ACK, &version, sizeof(version));
         result = SUCCESS;
         break;
 
@@ -363,6 +420,8 @@ static t_status _panel_parse(uint8_t *msg) {
         if (p_held_buttons_callback != NULL) {
             p_held_buttons_callback(held_buttons);
         }
+        _publish(SVC_EVENT_PANEL_HELD_BUTTONS, held_buttons,
+                 sizeof(held_buttons));
 
         /// TODO: Clear state?
         // held_buttons[0] = 0;

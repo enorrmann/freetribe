@@ -55,6 +55,7 @@ extern "C" {
 #include "svc_delay.h"
 #include "svc_display.h"
 #include "svc_dsp.h"
+#include "svc_event.h"
 #include "svc_midi.h"
 #include "svc_panel.h"
 #include "svc_sysex.h"
@@ -76,6 +77,9 @@ extern "C" {
 /*----- Extern variable declarations ---------------------------------*/
 
 /*----- Extern function prototypes -----------------------------------*/
+
+/// Not required, kept for apps written for the system call interface.
+void ft_init(void);
 
 void ft_register_tick_callback(uint32_t divisor, void (*callback)(void));
 
@@ -109,6 +113,10 @@ void ft_set_module_param(uint16_t module_id, uint16_t param_index,
 void ft_get_module_param(uint16_t module_id, uint16_t param_index);
 
 void ft_register_dsp_callback(uint8_t msg_type, uint8_t msg_id, void *callback);
+
+/// Run listener from main loop each time event is published.
+t_status ft_event_subscribe(e_event_id id, t_listener listener);
+t_status ft_event_unsubscribe(e_event_id id, t_listener listener);
 
 void ft_shutdown(void);
 

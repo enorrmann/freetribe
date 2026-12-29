@@ -42,6 +42,9 @@ under the terms of the GNU Affero General Public License as published by
 ///       integrate timers into system service.
 
 #include "svc_delay.h"
+#include "svc_system.h"
+
+#include "ft_arm.h"
 
 #include "dev_board.h"
 #include "dev_flash.h"
@@ -112,6 +115,10 @@ void svc_system_register_print_callback(void (*callback)(char *)) {
         p_print_callback = callback;
     }
 }
+
+uint32_t svc_system_enter_critical(void) { return arm_irq_save(); }
+
+void svc_system_exit_critical(uint32_t state) { arm_irq_restore(state); }
 
 void svc_system_shutdown(void) {
 

@@ -164,6 +164,41 @@ typedef enum {
 
 } t_led_index;
 
+typedef t_led_index e_led_index;
+
+// Payloads of panel events.
+
+typedef struct {
+    uint8_t index;
+    uint8_t value;
+} t_led;
+
+typedef struct {
+    uint8_t index;
+    bool state;
+} t_button;
+
+typedef struct {
+    uint8_t index;
+    uint8_t value;
+    bool state;
+} t_trigger;
+
+typedef struct {
+    uint8_t index;
+    uint8_t value;
+} t_knob;
+
+typedef struct {
+    uint8_t index;
+    int8_t value;
+} t_encoder;
+
+typedef struct {
+    uint16_t x;
+    uint16_t y;
+} t_touchpad;
+
 /*----- Extern variable declarations ---------------------------------*/
 
 /*----- Extern function prototypes -----------------------------------*/

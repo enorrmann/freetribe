@@ -58,9 +58,9 @@ void dev_dsp_init(void);
 void dev_dsp_spi_tx_enqueue(uint8_t *dsp_spi_msg);
 int dev_dsp_spi_rx_dequeue(uint8_t *dsp_spi_msg);
 void dev_dsp_spi_poll(void);
-void dev_dsp_spi_tx_boot(uint8_t *buffer, uint32_t length);
+void dev_dsp_spi_tx_boot(const uint8_t *buffer, uint32_t length);
 void dev_dsp_reset(bool state);
-void dev_dsp_spi_transfer(void);
+uint32_t dev_dsp_spi_tx_free(void);
 
 #ifdef __cplusplus
 }

@@ -109,9 +109,13 @@ void dev_board_init(void) {
  *
  */
 void dev_board_terminate(void) {
+#if FT_OC_RAM
     // Allows handing off to factory bootloader.
     // Factory SBL will hang if DDR already initialised.
+    //
+    // Not possible when running from DDR, next instruction would not exist.
     per_ddr_terminate();
+#endif
 
     // Flush TRS MIDI before terminating MCU.
     per_uart_terminate(1);

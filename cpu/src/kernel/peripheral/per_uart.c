@@ -43,6 +43,7 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "csl_interrupt.h"
 #include "csl_uart.h"
+#include "hw_types.h"
 
 #include "per_uart.h"
 
@@ -52,11 +53,19 @@ under the terms of the GNU Affero General Public License as published by
 
 #define UART_INSTANCES 2
 
+#define UART_LINE_ERRORS                                                       \
+    (UART_LSR_OE | UART_LSR_FE | UART_LSR_PE | UART_LSR_BI)
+
 /*----- Typedefs -----------------------------------------------------*/
 
 typedef struct {
     uint32_t system_int;
     uint32_t address;
+
+    volatile uint32_t rx_errors;
+
+    // Bytes the transmitter accepts each time it reports empty.
+    uint8_t tx_burst;
 
     uint8_t *tx_buffer;
     uint32_t tx_length;
@@ -107,7 +116,11 @@ void per_uart_init(t_uart_config *config) {
 
     /// TODO: This only supports 1 byte Rx FIFO.
     //
+    g_uart[config->instance].tx_burst = 1;
+
     if (config->fifo_enable) {
+        g_uart[config->instance].tx_burst = UART_TX_FIFO_LENGTH;
+
         // FIFO enable.
         UARTFIFOEnable(g_uart[config->instance].address);
         // Set Rx FIFO trigger level 1 byte.
@@ -179,8 +192,19 @@ void per_uart_receive_int(uint8_t instance, uint8_t *buffer, uint32_t length) {
         g_uart[instance].rx_length = length;
 
         // Enable Rx interrupt.
-        UARTIntEnable(g_uart[instance].address, UART_INT_RXDATA_CTI);
+        UARTIntEnable(g_uart[instance].address,
+                      UART_INT_RXDATA_CTI | UART_INT_LINE_STAT);
     }
+}
+
+uint32_t per_uart_receive_remaining(uint8_t instance) {
+
+    return g_uart[instance].rx_length;
+}
+
+uint32_t per_uart_receive_errors(uint8_t instance) {
+
+    return g_uart[instance].rx_errors;
 }
 
 void per_uart_register_callback(uint8_t instance, t_uart_event event,
@@ -210,92 +234,108 @@ void per_uart_register_callback(uint8_t instance, t_uart_event event,
 //                  DMA Complete interrupt pushes/pops ring buffer.
 
 /*
- * @brief   Interrupt Service Routine for UART0.
- *          - Transmit buffer empty:
- *              - Read from Tx ring buffer and writes to UART.
- *          - Receive buffer full:
- *              - Read from UART and write to Rx ring buffer.
- *          - Receiver line error:
- *              - Clear byte from RBR if receiver line error has occured.
+ * @brief   Fill transmitter, called when transmitter is empty.
+ *
+ * Never waits on the hardware. The callback may start the next transfer,
+ * in which case it continues filling the same FIFO.
+ */
+static inline void _uart_isr_tx(t_uart *uart) {
+
+    uint8_t space = uart->tx_burst;
+
+    while (space && uart->tx_length) {
+
+        HWREG(uart->address + UART_THR) = *uart->tx_buffer++;
+        uart->tx_length--;
+        space--;
+
+        if (uart->tx_length == 0 && uart->tx_callback != NULL) {
+            uart->tx_callback();
+        }
+    }
+
+    if (uart->tx_length == 0) {
+        // Nothing left to send.
+        UARTIntDisable(uart->address, UART_INT_TX_EMPTY);
+    }
+}
+
+/*
+ * @brief   Read all bytes waiting in receiver.
+ */
+static inline void _uart_isr_rx(t_uart *uart) {
+
+    uint32_t status;
+
+    while ((status = HWREG(uart->address + UART_LSR)) & UART_LSR_DR) {
+
+        // Reading RBR also acknowledges the interrupt.
+        uint8_t byte = HWREG(uart->address + UART_RBR);
+
+        if (status & UART_LINE_ERRORS) {
+            // An overrun lost a previous byte, this one is still valid.
+            uart->rx_errors++;
+
+            if (status & (UART_LSR_FE | UART_LSR_PE | UART_LSR_BI)) {
+                continue;
+            }
+        }
+
+        if (uart->rx_length) {
+
+            *uart->rx_buffer++ = byte;
+            uart->rx_length--;
+
+            if (uart->rx_length == 0) {
+
+                if (uart->rx_callback != NULL) {
+                    uart->rx_callback();
+                }
+
+                if (uart->rx_length == 0) {
+                    // Callback did not provide a new buffer.
+                    UARTIntDisable(uart->address, UART_INT_RXDATA_CTI);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/*
+ * @brief   Interrupt Service Routine shared by all UART instances.
  */
 static inline void _uart_isr(t_uart *uart) {
 
 #if NESTED_INTERRUPTS
     // System interrupt already cleared in IRQHandler.
 #else
-    // Clear the system interrupt status of UART0 in AINTC.
+    // Clear the system interrupt status of UART in AINTC.
     IntSystemStatusClear(uart->system_int);
 #endif
 
     // Get highest priority pending interrupt.
     uint8_t int_id;
 
-    uint8_t tx_fifo_level = 0;
-
     // Clear all pending interrupts.
     while ((int_id = UARTIntStatus(uart->address))) {
 
         switch (int_id) {
-        // Tx interrupt.
+
         case UART_INTID_TX_EMPTY:
-
-            // Fill FIFO with up to 16 bytes.
-            while (uart->tx_length-- &&
-                   (tx_fifo_level++ < UART_TX_FIFO_LENGTH)) {
-                // Write a byte into the Tx FIFO.
-                UARTCharPut(uart->address, *uart->tx_buffer++);
-
-                if (uart->tx_length == 0) {
-                    // Disable Tx interrupt if buffer empty.
-                    UARTIntDisable(uart->address, UART_INT_TX_EMPTY);
-
-                    // Trigger callback if registered.
-                    if (uart->tx_callback != NULL) {
-                        uart->tx_callback();
-                    }
-                }
-            }
-            tx_fifo_level = 0;
+            _uart_isr_tx(uart);
             break;
 
         case UART_INTID_CTI:
-            /// TODO: Log character timeout.
-            //
-            // No break, fall through Rx case.
-
-        // Rx interrupt.
         case UART_INTID_RX_DATA:
-
-            if (uart->rx_length--) {
-                // Get received byte,
-                *uart->rx_buffer++ = UARTCharGet(uart->address);
-
-                if (uart->rx_length == 0) {
-                    // Disable Rx interrupt if buffer full.
-                    UARTIntDisable(uart->address, UART_INT_RXDATA_CTI);
-
-                    if (uart->rx_callback != NULL) {
-                        uart->rx_callback();
-                    }
-                }
-            }
-            break;
-
-        // Error interrupt.
         case UART_INTID_RX_LINE_STAT:
-
-            /// TODO: Error callback.
-            while (UARTRxErrorGet(uart->address)) {
-                // Read a byte from the RBR if RBR has data.
-                UARTCharGetNonBlocking(uart->address);
-            }
+            _uart_isr_rx(uart);
             break;
 
         default:
             break;
         }
     }
-    return;
 }
 
 static void _uart0_isr(void) { _uart_isr(&g_uart[0]); }

@@ -52,8 +52,8 @@ under the terms of the GNU Affero General Public License as published by
 #define TRS_UART UART_1
 #define TRS_UART_INT_CHANNEL 6
 
-#define TRS_TX_BUF_LEN 0x200
-#define TRS_RX_BUF_LEN 0x200
+#define TRS_TX_BUF_LEN 0x1000
+#define TRS_RX_BUF_LEN 0x1000
 
 /*----- Typedefs -----------------------------------------------------*/
 
@@ -69,7 +69,7 @@ static char trs_tx_rbmem[TRS_TX_BUF_LEN];
 
 static uint8_t g_trs_rx_byte;
 
-static bool g_trs_tx_complete = false;
+static volatile bool g_trs_tx_complete = false;
 
 /*----- Extern variable definitions ----------------------------------*/
 
@@ -106,7 +106,7 @@ void dev_trs_init(void) {
                          trs_rx_rbmem};
 
     // Initialise ring buffers.
-    if (ring_buffer_init(&trs_tx_rbd, &tx_attr) ||
+    if (ring_buffer_init(&trs_tx_rbd, &tx_attr) == 0 &&
         ring_buffer_init(&trs_rx_rbd, &rx_attr) == 0) {
 
         // Initialise UART for MIDI.
@@ -136,6 +136,12 @@ void dev_trs_tx_enqueue(uint8_t *byte) {
         // Start transmission.
         _trs_tx_callback();
     }
+}
+
+/// Bytes which can be queued without overwriting older ones.
+uint32_t dev_trs_tx_free(void) {
+
+    return TRS_TX_BUF_LEN - ring_buffer_count(trs_tx_rbd);
 }
 
 int dev_trs_rx_dequeue(uint8_t *byte) {

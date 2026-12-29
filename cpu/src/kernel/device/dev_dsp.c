@@ -46,6 +46,7 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "dev_dsp.h"
 
+#include "ft_error.h"
 #include "ring_buffer.h"
 
 /*----- Macros -------------------------------------------------------*/
@@ -76,8 +77,8 @@ under the terms of the GNU Affero General Public License as published by
 #define DSP_SPI_COMMAND_CSHOLD false
 
 /// TODO: Centralised header for queue lengths.
-#define DSP_SPI_TX_BUF_LEN 0x100
-#define DSP_SPI_RX_BUF_LEN 0x100
+#define DSP_SPI_TX_BUF_LEN 0x1000
+#define DSP_SPI_RX_BUF_LEN 0x400
 
 /// TODO: Use indexed GPIO functions for single pin id.
 #define DSP_RESET_BANK 6
@@ -98,28 +99,19 @@ static char dsp_spi_rx_rbmem[DSP_SPI_RX_BUF_LEN];
 static rbd_t dsp_spi_tx_rbd;
 static char dsp_spi_tx_rbmem[DSP_SPI_TX_BUF_LEN];
 
-// static uint8_t g_dsp_spi_tx_byte;
+static uint8_t g_dsp_spi_tx_byte;
 static uint8_t g_dsp_spi_rx_byte;
 
-volatile static bool g_dsp_spi_tx_complete = false;
-volatile static bool g_dsp_spi_rx_complete = false;
+// True while a byte is on the wire.
+volatile static bool g_dsp_spi_busy = false;
 
 /*----- Extern variable definitions ----------------------------------*/
 
 /*----- Static function prototypes -----------------------------------*/
 
-void _dsp_spi_init(void);
-
-static int _dsp_spi_tx_dequeue(uint8_t *p_byte);
-static void _dsp_spi_rx_enqueue(uint8_t *p_byte);
-
-static void _dsp_spi_tx_byte(uint8_t *p_byte);
-static void _dsp_spi_rx_byte(void);
-
-static void _dsp_spi_tx_callback(void);
-static void _dsp_spi_rx_callback(void);
-
-bool _dsp_spi_enabled(void);
+static void _dsp_spi_init(void);
+static void _dsp_spi_start(uint8_t byte);
+static void _dsp_spi_callback(void);
 
 /*----- Extern function implementations ------------------------------*/
 
@@ -134,16 +126,14 @@ void dev_dsp_init(void) {
 
 void dev_dsp_spi_tx_enqueue(uint8_t *p_byte) {
 
-    /// TODO: Should catch overflow error and
-    ///       redesign so this does not happen.
-    //
-    // Overwrite on overflow.
-    ring_buffer_put_force(dsp_spi_tx_rbd, p_byte);
+    uint8_t byte;
 
-    if (g_dsp_spi_tx_complete) {
+    // Callers check for space first, see `dev_dsp_spi_tx_free`.
+    ring_buffer_put(dsp_spi_tx_rbd, p_byte);
 
-        // Start transmission.
-        _dsp_spi_tx_callback();
+    // Interrupt handler takes over once the first byte is sent.
+    if (!g_dsp_spi_busy && ring_buffer_get(dsp_spi_tx_rbd, &byte) == SUCCESS) {
+        _dsp_spi_start(byte);
     }
 }
 
@@ -152,11 +142,21 @@ int dev_dsp_spi_rx_dequeue(uint8_t *p_byte) {
     return ring_buffer_get(dsp_spi_rx_rbd, p_byte);
 }
 
-// bool dev_dsp_spi_tx_complete(void) { return g_dsp_spi_tx_complete; }
+/// Bytes which can be queued without overflow.
+uint32_t dev_dsp_spi_tx_free(void) {
 
-void dev_dsp_spi_poll(void) { _dsp_spi_rx_byte(); }
+    return DSP_SPI_TX_BUF_LEN - ring_buffer_count(dsp_spi_tx_rbd);
+}
 
-void dev_dsp_spi_tx_boot(uint8_t *buffer, uint32_t length) {
+/// Clock a byte out of the DSP, unless a transfer is already doing so.
+void dev_dsp_spi_poll(void) {
+
+    if (!g_dsp_spi_busy) {
+        _dsp_spi_start(0x00);
+    }
+}
+
+void dev_dsp_spi_tx_boot(const uint8_t *buffer, uint32_t length) {
 
     per_spi_chip_format(DSP_SPI, DSP_SPI_BOOT_DATA_FORMAT, DSP_SPI_CHIP_SELECT,
                         DSP_SPI_CSHOLD);
@@ -170,31 +170,9 @@ void dev_dsp_reset(bool state) {
     per_gpio_set(DSP_RESET_BANK, DSP_RESET_PIN, !state);
 }
 
-/// /// TODO: Use GPIO interrupt to set flag.
-/// //
-/// // Return true if SPI enabled.
-/// bool _dsp_spi_enabled(void) {
-///     //
-///     return !per_gpio_get(DSP_SPI_ENA_BANK, DSP_SPI_ENA_PIN);
-/// }
-
-// void dev_dsp_spi_transfer(void) {
-//
-//     if (_dsp_spi_enabled()) {
-//
-//         if ((g_dsp_spi_rx_complete && g_dsp_spi_tx_complete) &&
-//             _dsp_spi_tx_dequeue(&g_dsp_spi_tx_byte) == 0) {
-//
-//             _dsp_spi_tx_byte(&g_dsp_spi_tx_byte);
-//         }
-//     }
-// }
-
 /*----- Static function implementations ------------------------------*/
 
-/// TODO: Return status code.
-//
-void _dsp_spi_init(void) {
+static void _dsp_spi_init(void) {
 
     /// TODO: SPI1 requires mutex to coordinate flash access.
     //
@@ -226,6 +204,8 @@ void _dsp_spi_init(void) {
         .index = DSP_SPI_COMMAND_DATA_FORMAT,
         .freq = DSP_SPI_COMMAND_FREQ,
         .char_length = DSP_SPI_CHAR_LENGTH,
+        // DSP raises HWAIT until it has read the last byte.
+        .wait_enable = true,
     };
 
     per_spi_set_data_format(&command_format);
@@ -239,85 +219,38 @@ void _dsp_spi_init(void) {
                          ARRAY_SIZE(dsp_spi_rx_rbmem), dsp_spi_rx_rbmem};
 
     // Initialise DSP SPI message ring buffers.
-    if (ring_buffer_init(&dsp_spi_tx_rbd, &tx_attr) ||
-        ring_buffer_init(&dsp_spi_rx_rbd, &rx_attr) == 0) {
+    if (ring_buffer_init(&dsp_spi_tx_rbd, &tx_attr) == SUCCESS &&
+        ring_buffer_init(&dsp_spi_rx_rbd, &rx_attr) == SUCCESS) {
 
-        // Register Tx callback.
-        per_spi_register_callback(DSP_SPI, SPI_TX_COMPLETE,
-                                  _dsp_spi_tx_callback);
-
-        // Register Rx callback.
-        per_spi_register_callback(DSP_SPI, SPI_RX_COMPLETE,
-                                  _dsp_spi_rx_callback);
-
-        g_dsp_spi_tx_complete = true;
-
-        _dsp_spi_rx_byte();
+        // A byte is always received for each byte sent,
+        // so receive is the only event we need.
+        per_spi_register_callback(DSP_SPI, SPI_RX_COMPLETE, _dsp_spi_callback);
     }
 }
 
-static int _dsp_spi_tx_dequeue(uint8_t *p_byte) {
+static void _dsp_spi_start(uint8_t byte) {
 
-    return ring_buffer_get(dsp_spi_tx_rbd, p_byte);
-}
-
-static void _dsp_spi_rx_enqueue(uint8_t *p_byte) {
-
-    // Overwrite on overflow?
-    ring_buffer_put_force(dsp_spi_rx_rbd, p_byte);
-}
-
-static void _dsp_spi_tx_byte(uint8_t *p_byte) {
-
-    g_dsp_spi_tx_complete = false;
-    g_dsp_spi_rx_complete = false;
+    g_dsp_spi_busy = true;
+    g_dsp_spi_tx_byte = byte;
 
     per_spi_chip_format(DSP_SPI, DSP_SPI_COMMAND_DATA_FORMAT,
                         DSP_SPI_CHIP_SELECT, DSP_SPI_COMMAND_CSHOLD);
 
-    per_spi_trx_int(DSP_SPI, p_byte, &g_dsp_spi_rx_byte, 1);
+    per_spi_trx_int(DSP_SPI, &g_dsp_spi_tx_byte, &g_dsp_spi_rx_byte, 1);
 }
 
-static void _dsp_spi_rx_byte(void) {
+// Runs in interrupt context when a byte was exchanged.
+static void _dsp_spi_callback(void) {
 
-    uint8_t dummy = 0x00;
+    ring_buffer_put(dsp_spi_rx_rbd, &g_dsp_spi_rx_byte);
 
-    // Transmit dummy byte to receive.
-    _dsp_spi_tx_byte(&dummy);
-}
+    // Send next queued byte. Chip format is already set.
+    if (ring_buffer_get(dsp_spi_tx_rbd, &g_dsp_spi_tx_byte) == SUCCESS) {
 
-// static void _dsp_spi_tx_callback(void) { g_dsp_spi_tx_complete = true; }
-static void _dsp_spi_tx_callback(void) {
-    //
-    static uint8_t byte;
-
-    // Send next queued byte.
-    if (_dsp_spi_tx_dequeue(&byte) == 0) {
-
-        _dsp_spi_tx_byte(&byte);
+        per_spi_trx_int(DSP_SPI, &g_dsp_spi_tx_byte, &g_dsp_spi_rx_byte, 1);
 
     } else {
-
-        /// TODO: Do we need to set or test g_dsp_spi_rx_complete
-        ///       in this callback?
-        ///       If tx complete interrupt always happens before rx interrupt
-        ///       then no.
-
-        g_dsp_spi_tx_complete = true;
-    }
-}
-
-static void _dsp_spi_rx_callback(void) {
-
-    _dsp_spi_rx_enqueue(&g_dsp_spi_rx_byte);
-
-    if (g_dsp_spi_tx_complete == true) {
-
-        /// TODO: Do we even need this?
-        ///       It's not currently tested anywhere.
-        ///       Rx is complete when tx is complete.
-
-        g_dsp_spi_rx_complete = true;
+        g_dsp_spi_busy = false;
     }
 }
 

@@ -109,8 +109,10 @@ static unsigned int const vecTbl[14] = {0xE59FF018,
                                         (unsigned int)IRQHandler,
                                         (unsigned int)FIQHandler};
 
+#if FT_OC_RAM
 static volatile unsigned int page_table[4 * 1024]
     __attribute__((aligned(16 * 1024)));
+#endif
 
 /*----- Extern variable definitions ----------------------------------*/
 
@@ -121,8 +123,9 @@ int main(void);
 /*----- Static function prototypes -----------------------------------*/
 
 static void _copy_vector_table(void);
+
+#if FT_OC_RAM
 static void _psc0_init(void);
-static void _psc1_init(void);
 static void _psc1_init(void);
 static void _pll0_init(unsigned char clk_src, unsigned char pllm,
                        unsigned char prediv, unsigned char postdiv,
@@ -133,7 +136,8 @@ static void _pll1_init(unsigned char pllm, unsigned char postdiv,
                        unsigned char div3);
 
 static void _config_cache_mmu(void);
-static void _ddr_memtest(void);
+#endif
+
 static void _boot_abort(void);
 
 /*----- Extern function implementations ------------------------------*/
@@ -153,32 +157,38 @@ static void _boot_abort(void);
  **/
 void start_boot(void) {
 
-    // Already setup in Hacktribe sysex loader.
+#if FT_OC_RAM
 
-    // // Enable write-protection for registers of SYSCFG module.
-    // SysCfgRegistersLock();
-    //
-    // // Disable write-protection for registers of SYSCFG module.
-    // SysCfgRegistersUnlock();
-    //
-    // /// TODO: Configure Master Priority Control
-    //
-    // _psc0_init();
-    // _psc1_init();
-    //
-    // // Set the PLL0 to generate 300MHz for ARM.
-    // _pll0_init(PLL_CLK_SRC, PLL0_MUL, PLL0_PREDIV, PLL0_POSTDIV, PLL0_DIV1,
-    //            PLL0_DIV3, PLL0_DIV7);
-    //
-    // _pll1_init(PLL1_MUL, PLL1_POSTDIV, PLL1_DIV1, PLL1_DIV2, PLL1_DIV3);
-    //
-    // per_ddr_init();
-    //
-    // _config_cache_mmu();
+    // Loaded straight to on-chip RAM, nothing is configured yet.
 
-    // if (per_ddr_memtest() != 0) {
-    //     _boot_abort();
-    // }
+    // Enable write-protection for registers of SYSCFG module.
+    SysCfgRegistersLock();
+
+    // Disable write-protection for registers of SYSCFG module.
+    SysCfgRegistersUnlock();
+
+    /// TODO: Configure Master Priority Control
+
+    _psc0_init();
+    _psc1_init();
+
+    // Set the PLL0 to generate 300MHz for ARM.
+    _pll0_init(PLL_CLK_SRC, PLL0_MUL, PLL0_PREDIV, PLL0_POSTDIV, PLL0_DIV1,
+               PLL0_DIV3, PLL0_DIV7);
+
+    _pll1_init(PLL1_MUL, PLL1_POSTDIV, PLL1_DIV1, PLL1_DIV2, PLL1_DIV3);
+
+    per_ddr_init();
+
+    _config_cache_mmu();
+
+#else
+
+    // Hacktribe SysEx loader runs from on-chip RAM. It already configured
+    // PLL, PSC, DDR, MMU and cache before copying this program to DDR.
+    // Changing any of them would pull the memory from under our feet.
+
+#endif
 
     // Initialize the vector table with opcodes.
     _copy_vector_table();
@@ -190,11 +200,15 @@ void start_boot(void) {
 
 void delay(unsigned int count) {
 
-    while (count--)
-        ;
+    // Barrier stops compiler from removing the loop.
+    while (count--) {
+        asm volatile("" : : : "memory");
+    }
 }
 
 /*----- Static function implementations ------------------------------*/
+
+#if FT_OC_RAM
 
 /// TODO: Move peripheral power up to driver init function.
 /*
@@ -451,6 +465,8 @@ static void _pll1_init(unsigned char pllm, unsigned char postdiv,
         SYSCFG_CFGCHIP3_PLL1_MASTER_LOCK;
 }
 
+#endif // FT_OC_RAM
+
 static void _copy_vector_table(void) {
     unsigned int *dest = (unsigned int *)0xFFFF0000;
     unsigned int *src = (unsigned int *)vecTbl;
@@ -461,12 +477,13 @@ static void _copy_vector_table(void) {
     }
 }
 
+#if FT_OC_RAM
 static void _config_cache_mmu() {
     int i;
 
     for (i = 0; i < (4 * 1024); i++) {
 
-        if ((i >= 0xc00 && i < 0xc3f) || (i == 0x800)) {
+        if ((i >= 0xc00 && i < 0xc40) || (i == 0x800)) {
 
             // 64 MB DDR and OC RAM cacheable and bufferable.
             page_table[i] = (i << 0x14) | 0x00000c1e;
@@ -504,6 +521,7 @@ static void _config_cache_mmu() {
 
     CP15DCacheEnable();
 }
+#endif // FT_OC_RAM
 
 static void _boot_abort(void) {
     while (1)

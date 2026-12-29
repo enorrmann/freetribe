@@ -45,6 +45,7 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "dev_mcu.h"
 
+#include "ft_arm.h"
 #include "ring_buffer.h"
 
 /*----- Macros -------------------------------------------------------*/
@@ -58,6 +59,7 @@ under the terms of the GNU Affero General Public License as published by
 #define MCU_TX_BUF_LEN 0x200
 #define MCU_RX_BUF_LEN 0x200
 #define MCU_MSG_LEN 0x5
+#define MCU_MSG_TIMEOUT_MS 3
 
 /*----- Typedefs -----------------------------------------------------*/
 
@@ -73,7 +75,9 @@ static uint8_t mcu_tx_rbmem[MCU_TX_BUF_LEN][MCU_MSG_LEN];
 
 static uint8_t g_mcu_rx_msg[MCU_MSG_LEN];
 
-static bool g_mcu_tx_complete = true;
+static uint32_t g_mcu_resync_count;
+
+static volatile bool g_mcu_tx_complete = true;
 
 /*----- Extern variable definitions ----------------------------------*/
 
@@ -110,7 +114,7 @@ void dev_mcu_init(void) {
                          mcu_rx_rbmem};
 
     // Initialise MCU message ring buffers.
-    if (ring_buffer_init(&mcu_tx_rbd, &tx_attr) ||
+    if (ring_buffer_init(&mcu_tx_rbd, &tx_attr) == 0 &&
         ring_buffer_init(&mcu_rx_rbd, &rx_attr) == 0) {
 
         // Initialise UART.
@@ -147,6 +151,31 @@ int dev_mcu_rx_dequeue(uint8_t *mcu_msg) {
 
     return ring_buffer_get(mcu_rx_rbd, mcu_msg);
 }
+
+/*
+ * Messages have no framing, so a single lost byte would shift all that
+ * follow. A message takes 434 us, anything incomplete for longer is broken.
+ */
+void dev_mcu_resync(uint32_t time_ms) {
+
+    static uint32_t last_change;
+    static uint32_t last_remaining = MCU_MSG_LEN;
+
+    uint32_t remaining = per_uart_receive_remaining(MCU_UART);
+
+    if (remaining != last_remaining || remaining == MCU_MSG_LEN) {
+        last_remaining = remaining;
+        last_change = time_ms;
+
+    } else if (time_ms - last_change > MCU_MSG_TIMEOUT_MS) {
+        uint32_t irq = arm_irq_save();
+        _mcu_rx_msg();
+        arm_irq_restore(irq);
+        g_mcu_resync_count++;
+    }
+}
+
+uint32_t dev_mcu_resync_count(void) { return g_mcu_resync_count; }
 
 /*----- Static function implementations ------------------------------*/
 

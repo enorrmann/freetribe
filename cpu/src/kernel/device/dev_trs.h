@@ -57,6 +57,7 @@ extern "C" {
 void dev_trs_init(void);
 void dev_trs_tx_enqueue(uint8_t *byte);
 int dev_trs_rx_dequeue(uint8_t *byte);
+uint32_t dev_trs_tx_free(void);
 
 #ifdef __cplusplus
 }

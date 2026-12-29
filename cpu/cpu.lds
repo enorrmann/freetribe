@@ -1,9 +1,15 @@
 /*
  * Linker script for Freetribe.
+ *
+ * Program runs from external DDR.
+ *
+ * Hacktribe SysEx loader executes from on-chip RAM, initialises DDR,
+ * copies the program to 0xC0000000 and branches to it.
  */
 
 OUTPUT_FORMAT("elf32-littlearm", "elf32-littlearm", "elf32-littlearm")
 OUTPUT_ARCH(arm)
+ENTRY(start)
 
 HEAP_SIZE = 0x200000;
 STACK_SIZE = 0x200000;
@@ -18,73 +24,73 @@ MEMORY
 
 SECTIONS
 {
-    . = 0xC0000000;
-	. = ALIGN(4);
-
     .rsthand :
     {
-        *init.S.o    (.text)
+        *init.S.o(.text .text.*)
     } > EXT_RAM
- 
-	. = ALIGN(4);
-	.text :
-	{
-	    *(.text)
-	} > EXT_RAM
 
-	. = ALIGN(4);
+    /* Built with -ffunction-sections and -fdata-sections, so the wildcards
+     * are necessary. Without them sections are placed by linker heuristics.
+     */
+    .text : ALIGN(32)
+    {
+        *(.text .text.*)
+        *(.rodata .rodata.*)
+        . = ALIGN(4);
+        KEEP(*(.init))
+        KEEP(*(.fini))
+    } > EXT_RAM
 
-	.data :
-	{
-	    *(.data)
-	} > EXT_RAM
-	
-	. = ALIGN(4);
+    .ARM.exidx :
+    {
+        __exidx_start = .;
+        *(.ARM.exidx* .gnu.linkonce.armexidx.*)
+        __exidx_end = .;
+    } > EXT_RAM
 
-	_bss_start = .;
-	.bss :
-	{
-	    *(.bss)
-	} > EXT_RAM
+    .preinit_array : { KEEP(*(.preinit_array*)) } > EXT_RAM
+    .init_array : { KEEP(*(.init_array*)) } > EXT_RAM
+    .fini_array : { KEEP(*(.fini_array*)) } > EXT_RAM
+
+    .data : ALIGN(32)
+    {
+        *(.data .data.*)
+        . = ALIGN(4);
+    } > EXT_RAM
+
+    .bss (NOLOAD) : ALIGN(32)
+    {
+        _bss_start = .;
+        *(.bss .bss.*)
+        *(COMMON)
+        . = ALIGN(32);
+        _bss_end = .;
+    } > EXT_RAM
 
     . = ALIGN(8);
-
-	_bss_end = .;
     end = .;
-	
-	.heap ALIGN(8) :
-	{
+
+    .heap (NOLOAD) : ALIGN(32)
+    {
         _heap_start = .;
-
-	     . += HEAP_SIZE;
-
+        . += HEAP_SIZE;
         _heap_end = .;
-	} > EXT_RAM
+    } > EXT_RAM
 
-	.stack :
-	{
-        . = ALIGN(8); 
+    .stack (NOLOAD) : ALIGN(32)
+    {
         _stack_low = .;
-
-
-	     . += STACK_SIZE; 
-
+        . += STACK_SIZE;
         _stack = .;
-	} > EXT_RAM
+    } > EXT_RAM
 
     /*
-     * Vector table is moved to 
-     * ARM RAM by startup code.
+     * Vector table is moved to ARM RAM by startup code.
+     * Last word is the pointer to system calls, see knl_syscalls.h.
      */
-	.vector_table :
-	{
-        . = ALIGN(8); 
+    .vector_table (NOLOAD) :
+    {
         _vector_table = .;
-
-
-	    . += VECTOR_TABLE_SIZE; 
-
-	} > ARM_RAM
-
-
+        . += VECTOR_TABLE_SIZE;
+    } > ARM_RAM
 }

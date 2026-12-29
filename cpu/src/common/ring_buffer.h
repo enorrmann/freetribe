@@ -90,6 +90,9 @@ int ring_buffer_get(rbd_t rbd, void *data);
 int rb_data_ready(rbd_t rbd);
 int rb_buffer_full(rbd_t rbd);
 
+/// Number of elements waiting to be read.
+uint32_t ring_buffer_count(rbd_t rbd);
+
 #ifdef __cplusplus
 }
 #endif

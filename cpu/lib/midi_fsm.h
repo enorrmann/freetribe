@@ -185,6 +185,13 @@ t_status midi_register_event_handler(event_type evt, t_midi_event_callback cb);
 t_status midi_register_sysex_handler(t_midi_sysex_callback cb);
 
 /**
+ * @brief Observe control changes without replacing the event handler.
+ *
+ * @param cb Function to invoke after the event handler, or NULL.
+ */
+void midi_register_cc_monitor(t_midi_event_callback cb);
+
+/**
  * Processes a byte arriving via the MIDI input of the device. This function
  * *must* be invoked for every byte that arrives so that the internal state
  * machine maintained by the library is updated properly. Calling this function

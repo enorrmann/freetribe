@@ -58,6 +58,9 @@ typedef struct {
     bool expired;
 } t_delay_state;
 
+// Name used by the system call interface.
+typedef t_delay_state t_delay;
+
 /*----- Extern variable declarations ---------------------------------*/
 
 /*----- Extern function prototypes -----------------------------------*/

@@ -54,6 +54,18 @@ under the terms of the GNU Affero General Public License as published by
 
 #define MSG_START 0xf0
 
+#define MSG_HEADER_LEN 4
+
+// Longest wait for space in the transmit queue.
+#define TX_TIMEOUT_US 20000
+
+// Ask DSP if it is ready at this interval, give up after some attempts.
+#define READY_INTERVAL_US 5000
+#define READY_ATTEMPTS 200
+
+// Stop polling if DSP does not respond.
+#define RESPONSE_TIMEOUT_US 250000
+
 /*----- Typedefs -----------------------------------------------------*/
 
 typedef enum {
@@ -79,7 +91,12 @@ typedef enum {
 
 static uint32_t g_pending_response;
 
+static uint32_t g_dropped;
+
 static bool g_dsp_ready = false;
+static bool g_dsp_alive = false;
+
+static t_delay_state g_response_timeout;
 
 typedef void (*t_module_param_value_callback)(uint16_t module_id,
                                               uint16_t param_index,
@@ -134,8 +151,9 @@ void svc_dsp_task(void) {
     static t_dsp_task_state state = STATE_INIT;
 
     static t_delay_state reset_delay;
+    static uint32_t attempts;
 
-    static uint8_t dsp_byte;
+    uint8_t dsp_byte;
 
     switch (state) {
 
@@ -174,25 +192,52 @@ void svc_dsp_task(void) {
         if (delay_us(&reset_delay)) {
 
             _dsp_boot();
+
+            delay_start(&reset_delay, READY_INTERVAL_US);
+            state = STATE_WAIT_READY;
+        }
+        break;
+
+    case STATE_WAIT_READY:
+
+        while (dev_dsp_spi_rx_dequeue(&dsp_byte) == SUCCESS) {
+            _dsp_receive(dsp_byte);
+        }
+
+        if (g_dsp_alive || attempts >= READY_ATTEMPTS) {
+            // Run anyway if DSP does not answer, so panel and display work.
+            g_pending_response = 0;
+            g_dsp_ready = true;
             state = STATE_RUN;
+
+        } else if (delay_us(&reset_delay)) {
+            // DSP may still be starting, or may have missed part of message.
+            _dsp_check_ready();
+            delay_start(&reset_delay, READY_INTERVAL_US);
+            attempts++;
+
+        } else if (g_pending_response > 0) {
+            dev_dsp_spi_poll();
         }
         break;
 
     case STATE_RUN:
+
         // Handle received bytes.
-        if (dev_dsp_spi_rx_dequeue(&dsp_byte) == SUCCESS) {
+        while (dev_dsp_spi_rx_dequeue(&dsp_byte) == SUCCESS) {
             _dsp_receive(dsp_byte);
         }
 
-        else if (g_pending_response > 0) {
-
+        if (g_pending_response > 0) {
             /// TODO: Can we use GPIO to signal?
             //
             // Poll Blackfin for queued bytes.
             dev_dsp_spi_poll();
-        }
 
-        g_dsp_ready = true;
+            if (delay_us(&g_response_timeout)) {
+                g_pending_response = 0;
+            }
+        }
         break;
 
     case STATE_ERROR:
@@ -283,6 +328,15 @@ void svc_dsp_get_profile(void) {
 
 bool svc_dsp_ready(void) { return g_dsp_ready; }
 
+/// True if DSP answered after boot.
+bool svc_dsp_alive(void) { return g_dsp_alive; }
+
+/// Number of messages dropped because the queue was full.
+uint32_t svc_dsp_dropped(void) { return g_dropped; }
+
+/// Number of requests waiting for a response.
+uint32_t svc_dsp_pending(void) { return g_pending_response; }
+
 /*----- Static function implementations ------------------------------*/
 
 void _dsp_check_ready(void) {
@@ -328,8 +382,25 @@ void _register_system_callback(uint8_t msg_id, void *callback) {
 /// TODO: Return status.
 static void _transmit_message(uint8_t msg_type, uint8_t msg_id,
                               uint8_t *payload, uint8_t length) {
-    //
     uint8_t msg_start = MSG_START;
+
+    uint32_t needed = MSG_HEADER_LEN + length;
+
+    // Wait for space, or drop the whole message. A partial message would
+    // break the protocol for all that follow.
+    if (dev_dsp_spi_tx_free() < needed) {
+
+        t_delay_state timeout;
+        delay_start(&timeout, TX_TIMEOUT_US);
+
+        while (dev_dsp_spi_tx_free() < needed) {
+
+            if (delay_us(&timeout)) {
+                g_dropped++;
+                return;
+            }
+        }
+    }
 
     dev_dsp_spi_tx_enqueue(&msg_start);
     dev_dsp_spi_tx_enqueue(&msg_type);
@@ -399,7 +470,15 @@ static void _dsp_receive(uint8_t byte) {
 
     case PARSE_PAYLOAD_LENGTH:
         length = byte;
-        state = PARSE_PAYLOAD;
+        count = 0;
+
+        if (length == 0) {
+            // Nothing else to wait for.
+            _handle_message(msg_type, msg_id, payload, length);
+            state = PARSE_START;
+        } else {
+            state = PARSE_PAYLOAD;
+        }
         break;
 
     case PARSE_PAYLOAD:
@@ -497,30 +576,28 @@ static t_status _handle_system_message(uint8_t msg_id, uint8_t *payload,
 /// TODO: Test payload length.
 static t_status _handle_module_param_value(uint8_t *payload, uint8_t length) {
 
-    t_status result = ERROR;
-
     if (p_module_param_value_callback != NULL) {
 
         /// TODO: Union struct for message parsing.
 
         uint16_t module_id = (payload[1] << 8) | payload[0];
-
         uint16_t param_index = (payload[3] << 8) | payload[2];
 
-        uint32_t param_value = (payload[7] << 24) | (payload[6] << 16) |
-                               (payload[5] << 8) | payload[4];
+        uint32_t param_value = ((uint32_t)payload[7] << 24) |
+                               (payload[6] << 16) | (payload[5] << 8) |
+                               payload[4];
 
         p_module_param_value_callback(module_id, param_index, param_value);
-
-        result = SUCCESS;
     }
 
-    return result;
+    // Response is complete even if nothing is listening,
+    // otherwise we never stop polling.
+    return SUCCESS;
 }
 
 static t_status _handle_system_ready(void) {
 
-    // g_dsp_ready = true;
+    g_dsp_alive = true;
 
     return SUCCESS;
 }
@@ -555,7 +632,12 @@ static t_status _handle_system_profile(uint8_t *payload, uint8_t length) {
     return SUCCESS;
 }
 
-static void _dsp_response_required(void) { g_pending_response++; }
+static void _dsp_response_required(void) {
+
+    g_pending_response++;
+
+    delay_start(&g_response_timeout, RESPONSE_TIMEOUT_US);
+}
 
 static void _dsp_response_received(void) {
 
