@@ -41,6 +41,7 @@ under the terms of the GNU Affero General Public License as published by
 /*----- Includes -----------------------------------------------------*/
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "csl_interrupt.h"
@@ -134,6 +135,15 @@ void per_edma_init(void) {
 
     EDMA_REG(EDMA3CC_DMAQNUM(EDMA_CHANNEL_COPY / 8)) =
         1 << (4 * (EDMA_CHANNEL_COPY % 8));
+
+    // A set with only some of its counts at 0 is a legal transfer of nothing,
+    // while all of them at 0 is an error (TRM 14.2.3.5). Static, so it stays.
+    for (uint32_t i = 0; i < EDMA_PARAM_WORDS; i++) {
+        EDMA_REG(EDMA_LINK_DUMMY + 4 * i) = 0;
+    }
+    EDMA_REG(EDMA_LINK_DUMMY) = EDMA3CC_OPT_STATIC;
+    EDMA_REG(EDMA_LINK_DUMMY + offsetof(t_edma_param, a_count)) = 4;
+    EDMA_REG(EDMA_LINK_DUMMY + offsetof(t_edma_param, link)) = EDMA_LINK_NONE;
 
     IntRegister(SYS_INT_CCINT0, _edma_isr);
     IntChannelSet(SYS_INT_CCINT0, EDMA_INT_CHANNEL);

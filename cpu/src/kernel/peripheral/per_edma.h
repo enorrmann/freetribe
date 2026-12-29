@@ -63,6 +63,10 @@ extern "C" {
 
 #define EDMA_LINK_NONE 0xffff
 
+// Ignore events after the last transfer, instead of reporting an error. For
+// peripherals which ask for more data when they have sent everything.
+#define EDMA_LINK_DUMMY (0x4000 + 32 * EDMA_CHANNELS)
+
 // Transfer B arrays for each event, instead of a single one.
 #define EDMA_OPT_AB_SYNC (1 << 2)
 

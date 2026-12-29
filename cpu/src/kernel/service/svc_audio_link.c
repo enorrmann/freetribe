@@ -63,6 +63,8 @@ static t_audio_link_control g_control;
 // Frames taken from capture ring.
 static uint16_t g_capture_read;
 
+static uint32_t g_lost = 0;
+
 // False until something is queued after the last stop.
 static bool g_play_synced = false;
 
@@ -201,6 +203,7 @@ uint32_t svc_audio_link_capture(int32_t *frames, uint32_t count) {
     // Leave room for blocks which the DSP writes while we read.
     if (level > AUDIO_LINK_FRAMES * 3 / 4) {
         // We were late. Skip to the most recent half.
+        g_lost += level - AUDIO_LINK_FRAMES / 2;
         g_capture_read = g_status.capture_write - AUDIO_LINK_FRAMES / 2;
         level = AUDIO_LINK_FRAMES / 2;
     }
@@ -228,6 +231,8 @@ uint32_t svc_audio_link_capture(int32_t *frames, uint32_t count) {
 
     return total;
 }
+
+uint32_t svc_audio_link_lost(void) { return g_lost; }
 
 uint16_t svc_audio_link_underruns(void) { return g_status.underruns; }
 

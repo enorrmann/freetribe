@@ -80,7 +80,7 @@
         .set  UND_STACK_SIZE, 0x8
         .set  ABT_STACK_SIZE, 0x8
         .set  FIQ_STACK_SIZE, 0x8
-        .set  IRQ_STACK_SIZE, 0x100
+        .set  IRQ_STACK_SIZE, 0x400
         .set  SVC_STACK_SIZE, 0x800
 
 @

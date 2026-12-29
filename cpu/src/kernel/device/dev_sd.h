@@ -1,0 +1,123 @@
+/*----------------------------------------------------------------------
+
+                     This file is part of Freetribe
+
+                https://github.com/bangcorrupt/freetribe
+
+                                License
+
+                   GNU AFFERO GENERAL PUBLIC LICENSE
+                      Version 3, 19 November 2007
+
+                           AGPL-3.0-or-later
+
+ Freetribe is free software: you can redistribute it and/or modify it
+under the terms of the GNU Affero General Public License as published by
+   the Free Software Foundation, either version 3 of the License, or
+                  (at your option) any later version.
+
+     Freetribe is distributed in the hope that it will be useful,
+      but WITHOUT ANY WARRANTY; without even the implied warranty
+        of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+          See the GNU General Public License for more details.
+
+   You should have received a copy of the GNU General Public License
+ along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+                       Copyright bangcorrupt 2023
+
+----------------------------------------------------------------------*/
+
+/**
+ * @file    dev_sd.h
+ *
+ * @brief   Public API for SD card.
+ */
+
+#ifndef DEV_SD_H
+#define DEV_SD_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*----- Includes -----------------------------------------------------*/
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "ft_error.h"
+
+/*----- Macros -------------------------------------------------------*/
+
+#define SD_BLOCK_SIZE 512
+
+// Longest request. Others wait in the queue while it is transferred, 3.5 ms
+// at full speed.
+#define SD_REQUEST_BLOCKS 128
+
+/*----- Typedefs -----------------------------------------------------*/
+
+typedef struct {
+    uint32_t blocks;    ///< Capacity, in blocks of 512 bytes.
+    uint32_t clock;     ///< Current clock, Hz.
+    uint32_t retries;   ///< Transfers which had to be repeated.
+    uint32_t slowdowns; ///< Times the clock was reduced after errors.
+    bool high_speed;    ///< Card accepted high speed mode.
+    bool high_capacity; ///< SDHC or SDXC.
+} t_sd_info;
+
+/// One transfer in the queue. Must exist until `done` is true.
+typedef struct t_sd_request {
+
+    uint32_t block;
+    void *buffer;   ///< Aligned to 32 bytes to read, to 4 bytes to write.
+    uint32_t count; ///< Blocks, up to SD_REQUEST_BLOCKS.
+    bool write;
+    bool coherent; ///< Caller already took care of the cache.
+
+    /// Optional, called when it ends. Usually from interrupt.
+    void (*callback)(void *context, t_status status);
+    void *context;
+
+    // Set by driver.
+    volatile bool done;
+    volatile t_status status;
+    struct t_sd_request *next;
+
+} t_sd_request;
+
+/*----- Extern variable declarations ---------------------------------*/
+
+/*----- Extern function prototypes -----------------------------------*/
+
+/// Identify card and choose the fastest mode. Can take up to one second.
+t_status dev_sd_init(void);
+
+/// False until initialised, or after the card stops answering.
+bool dev_sd_ready(void);
+
+/// Any address and alignment is valid for buffers. Those aligned to 32 bytes
+/// are faster, since the card writes directly to them.
+t_status dev_sd_read(uint32_t block, void *buffer, uint32_t count);
+t_status dev_sd_write(uint32_t block, const void *buffer, uint32_t count);
+
+/// Add a transfer to the queue and return. They are made in order, moved by
+/// DMA and started from interrupts. Can be called from the callback.
+t_status dev_sd_submit(t_sd_request *request);
+
+/// Repeats transfers that failed and handles cards that take long. Must be
+/// called regularly, outside of interrupts, while there are requests.
+void dev_sd_task(void);
+
+/// Error if anything written may not be in flash memory of the card.
+t_status dev_sd_sync(void);
+
+void dev_sd_info(t_sd_info *info);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+
+/*----- End of file --------------------------------------------------*/

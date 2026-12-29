@@ -4,6 +4,7 @@ import struct
 
 from .hostdp import AudioLink, HostPort
 from .machine import CPU_HZ, Device
+from .sd import Mmcsd
 
 
 class Aintc(Device):
@@ -359,6 +360,9 @@ class Edma(Device):
         opt, src, ab, dst, bidx, lr, cidx, cc = struct.unpack_from("<8I", self.param, o)
         acnt, bcnt, ccnt = ab & 0xFFFF, ab >> 16, cc & 0xFFFF
         if not acnt or not bcnt or not ccnt:
+            if acnt or bcnt or ccnt:  # Dummy, a legal transfer of nothing.
+                assert opt & 8 and not opt >> 20 & 1, "dummy set is not static"
+                return
             self.emr |= 1 << ch
             self.m.aintc.pulse(12)
             return
@@ -509,6 +513,7 @@ def standard(m):
     m.syscfg1 = m.attach(0x01E2C000, Device(m, 0x01E2C000))
     m.emifa = m.attach(0x68000000, Device(m, 0x68000000))
     m.panel = Panel(m, m.uart0)
+    m.sd = m.attach(0x01C40000, Mmcsd(m))
     m.host = m.attach(0x60000000, HostPort(m))
     m.link = AudioLink(m, m.host)
     return m

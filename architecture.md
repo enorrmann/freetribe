@@ -93,7 +93,8 @@ ejemplo que ya funcione en este equipo.
 
 | Evento AINTC | Periférico | Canal Korg [K] | Canal Freetribe [F] |
 | --- | --- | --- | --- |
-| 16 | MMCSD0 | 4 | – |
+| 16 | MMCSD0 | 4 | 7 |
+| 11, 12 | EDMA3 (fin, error) | – | 4 |
 | 58 | USB0 | 3 | – |
 | 53 | UART1 (MIDI) | 6 | 6 |
 | 25 | UART0 (panel) | 7 | 7 |
@@ -114,6 +115,10 @@ para copias en memoria.
   que soportarlas. Para un registro se usan arreglos de 4 bytes con índice 0. [D]
 - Los periféricos van en la cola 0 y las copias en la 1, que tiene su propio
   controlador de transferencia. Una copia larga no demora a un periférico.
+- Un evento que llega sin nada para transferir es un **error**. La FIFO de la SD pide
+  más datos después del último bloque escrito, así que el canal termina enlazado a un
+  conjunto "dummy" (sólo algunos contadores en 0), que es una transferencia legal de 0
+  bytes. [D]
 - Los búferes que escribe el EDMA deben estar alineados a 32 bytes. Si no, comparten
   línea de caché con otras variables.
 
@@ -317,6 +322,54 @@ especificación. Es el triple que Korg. Que las pistas de la placa lo aguanten
 está sin confirmar [?], así que el driver tiene que bajar de velocidad si hay
 errores de CRC.
 
+### 5.1 Capas de Freetribe
+
+| Archivo | Qué hace |
+| --- | --- |
+| `per_mmcsd` | Un comando por vez, con o sin datos. EDMA mueve los datos |
+| `dev_sd` | Identifica la tarjeta, elige la velocidad y tiene la cola de pedidos |
+| `svc_storage` | FatFs: montar, leer y guardar archivos enteros |
+| `svc_stream` | Lectura y escritura continua de archivos |
+| `svc_audio_file` | Reproduce y graba WAV contra el DSP |
+
+**Nadie espera a la tarjeta.** Las interrupciones llevan cada pedido de punta a punta
+y empiezan el siguiente. Las funciones que esperan (las que usa FatFs) ponen su pedido
+en la misma cola, así que se puede abrir un archivo mientras se graba otro. Los
+errores quedan para `dev_sd_task`, fuera de interrupción: tres intentos por velocidad y
+después baja a la siguiente.
+
+Detalles del controlador:
+
+- Leer `MMCST0` lo borra, así que lo visto se acumula en una variable.
+- No está claro en el manual que `BSYDNE` llegue siempre después de un comando con
+  ocupado, y otros drivers no lo usan. Si llega se aprovecha, pero la última palabra la
+  tiene el estado de la tarjeta (`CMD13`). [?]
+- Algunas tarjetas no confirman una escritura de varios bloques hasta recibir
+  `CMD12` (TRM 20.2.9.7.8). La primera vez se detecta por tiempo (1 s) y desde ahí se
+  usa `TRNDNE` en vez de `DATDNE`. [D]
+
+### 5.2 Streaming
+
+- La **ubicación del archivo** se busca una sola vez, al abrirlo (hasta 256
+  fragmentos). Para grabar, el espacio se reserva por adelantado y en lo posible
+  contiguo. Durante el streaming nunca se lee ni se escribe la FAT.
+- Los datos van directo entre la tarjeta y un búfer circular, en bloques de 32 KB: unas
+  3 interrupciones por lectura y 6 o 7 por escritura, si el archivo es contiguo.
+- **La caché se mantiene desde la tarea**, al liberar lo leído o al entregar lo escrito,
+  y nunca desde la interrupción.
+- Al cerrar una grabación se devuelve el espacio que sobró y se corrige el encabezado. Si
+  se corta la corriente, el archivo queda con el largo reservado y se puede abrir.
+- `svc_audio_file` usa 256 KB por sentido: 0,9 s a 24 bits estéreo. Las tarjetas pueden
+  detenerse cientos de milisegundos.
+
+Medido en el emulador, reproduciendo y grabando estéreo a la vez, con pausas de 300 ms de
+la tarjeta: ningún corte y ningún cuadro perdido. A 24 bits en los dos sentidos la CPU
+ejecuta 4,7 millones de instrucciones por segundo (release), el **1,6 %** de 300 millones.
+Más de la mitad es mover el audio por Host DMA con la CPU; la tarjeta casi no cuesta. Las
+esperas de bus y los fallos de caché no están incluidos: hay que medirlos en el equipo.
+
+### 5.3 Pines
+
 GP4[0] y GP4[1] están en el mismo grupo de pines. Podrían ser detección de
 tarjeta y protección de escritura. [?]
 
@@ -367,6 +420,10 @@ apps  →  services (svc_*)  →  devices (dev_*)  →  peripherals (per_*)  →
 `main` llama por turnos a `knl_main_task` y a la tarea de la aplicación. No hay
 expropiación: una aplicación que tarda demora a todos los servicios. [F]
 
+Un servicio que necesita atención periódica se anota con `svc_background_add` cuando
+empieza a usarse. Así las aplicaciones que no usan, por ejemplo, la SD no la enlazan ni
+gastan tiempo en ella.
+
 ### 8.2 Compilación
 
 Se compila con la imagen Docker del proyecto (`bangcorrupt/freetribe`, GCC
@@ -388,7 +445,10 @@ ejecuta el ARM926 y los periféricos están modelados en Python según el manual
 Hace falta el paquete de Python `unicorn`.
 
 Sirve para lógica, secuencias de registros, interrupciones y contenido de los
-datos. **No mide velocidad**: no modela caché ni tiempos de bus. Los modelos salen
+datos. Los archivos que escribe el firmware se controlan con `fsck.fat` y con un lector
+de FAT independiente. **No mide velocidad**: no modela caché ni tiempos de bus. Sí hay un
+verificador de coherencia (`test/emu/cache.py`) que supone el peor caso para cada línea
+de los búferes y avisa si falta limpiar o invalidar la caché. Los modelos salen
 de los mismos manuales que el código, así que un error de interpretación del
 manual puede estar en los dos lados. Nada de esto reemplaza al equipo.
 
@@ -411,6 +471,7 @@ manual puede estar en los dos lados. Nada de esto reemplaza al equipo.
 | `flash_erase` repetía según la dirección y no según el largo | `dev_flash.c` | **Habría borrado la flash desde ahí hasta el final** |
 | `flash_write` copiaba hasta el fin del sector aunque el dato fuera más corto | `dev_flash.c` | Leía de más y escribía basura en la flash |
 | La flash no tenía selección de chip y su envío y recepción estaban vacíos | `dev_flash.c` | No funcionaba; ninguna app la usa |
+| La pila de interrupciones tenía 256 bytes | `init.S` | El driver de la SD usa 200. Ahora 1 KB |
 | La flash y el DSP podían usar SPI1 a la vez | `dev_dsp.c` | Ahora hay turnos: `dev_dsp_spi_acquire` y `release` |
 
 **Refresco de la SDRAM.** Con 32 MB, 4 bancos y 9 bits de columna hay 8192 filas,
@@ -431,7 +492,7 @@ para 8192. Refrescar de más nunca daña los datos y cuesta menos del 1 % del bu
 1. CLKIN del DSP y ciclos reales por bloque.
 2. SPI1 a 30 MHz sin errores.
 3. Host DMA: `FRDY` en GP6[1] y velocidad real.
-4. SD a 25 y 37,5 MHz.
+4. SD a 25 y 37,5 MHz, velocidad sostenida real y si llega `BSYDNE`.
 5. Función de GP8[15], GP6[6], GP6[11], GP7[11], GP7[13], GP4[0] y GP4[1].
 6. Frecuencia de EMIFA que deja el cargador.
 7. Flash: leer el identificador (`flash_id`) antes de probar cualquier escritura.

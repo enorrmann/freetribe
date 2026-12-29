@@ -40,6 +40,7 @@ under the terms of the GNU Affero General Public License as published by
 #include <stddef.h>
 #include <stdint.h>
 
+#include "svc_background.h"
 #include "svc_clock.h"
 #include "svc_delay.h"
 #include "svc_display.h"
@@ -170,6 +171,7 @@ static void _kernel_run(void) {
     svc_panel_task();
     svc_dsp_task();
     svc_midi_task();
+    svc_background_task();
 
     // After the tasks that publish, before the one that draws.
     svc_event_task();

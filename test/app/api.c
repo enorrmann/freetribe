@@ -9,14 +9,21 @@
 
 #include "freetribe.h"
 
+#include "ft_arm.h"
+
 #include "dev_dsp.h"
 #include "dev_dsp_host.h"
 #include "dev_flash.h"
+#include "dev_sd.h"
 #include "per_edma.h"
 #include "svc_audio_link.h"
 #include "svc_clock.h"
 #include "svc_delay.h"
 #include "svc_dsp.h"
+#include "svc_audio_file.h"
+#include "svc_background.h"
+#include "svc_storage.h"
+#include "svc_stream.h"
 #include "svc_systick.h"
 
 volatile uint32_t g_copies;
@@ -31,6 +38,22 @@ t_status test_copy(void *dest, const void *src, uint32_t length) {
     return per_edma_copy_start(dest, src, length, _copied, NULL);
 }
 
+t_stream g_test_streams[4];
+const uint32_t g_test_stream_size = sizeof(t_stream);
+
+/// Services running, and nothing else.
+static void test_run(uint32_t ms) {
+
+    t_delay_state time;
+    delay_start(&time, ms * 1000);
+
+    while (!delay_us(&time)) {
+        svc_dsp_task();
+        svc_background_task();
+        arm_wfi();
+    }
+}
+
 __attribute__((used)) void *const g_test_api[] = {
     flash_id,         flash_read,        flash_write,         flash_verify,
     flash_erase,      dev_dsp_spi_acquire, dev_dsp_spi_release, clock_init,
@@ -41,6 +64,18 @@ __attribute__((used)) void *const g_test_api[] = {
     svc_audio_link_open, svc_audio_link_update, svc_audio_link_enable,
     svc_audio_link_play, svc_audio_link_capture, svc_audio_link_play_level,
     svc_audio_link_underruns, test_copy, svc_dsp_task,
+    dev_sd_init, dev_sd_read, dev_sd_write, dev_sd_sync, dev_sd_info,
+    dev_sd_ready,
+    svc_storage_mount, svc_storage_ready, svc_storage_size,
+    svc_storage_load, svc_storage_save,
+    svc_stream_open, svc_stream_create, svc_stream_available, svc_stream_read,
+    svc_stream_write, svc_stream_end, svc_stream_failed, svc_stream_close,
+    svc_background_add, dev_sd_task,
+    svc_audio_file_play, svc_audio_file_record, svc_audio_file_play_stop,
+    svc_audio_file_record_stop, svc_audio_file_play_state,
+    svc_audio_file_record_state, svc_audio_file_record_position,
+    svc_audio_file_record_lost, test_run,
+    g_test_streams, (void *)&g_test_stream_size,
 };
 
 uint8_t g_test_buffer[0x80000] __attribute__((aligned(32)));

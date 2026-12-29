@@ -138,8 +138,10 @@ class AudioLink:
         self.m, self.port = m, port
         self.play_read = self.capture_write = self.under = self.blocks = 0
         self.played, self.sent = [], 0
+        self.gaps = self.missing = 0  # Blocks missing between others.
         self.period = BLOCK * (1 - ppm / 1e6)
         self.next = 0
+        self.signal = lambda k: (k, -k)  # Recorded by the CPU.
         self._publish()
 
     def start(self):
@@ -158,7 +160,7 @@ class AudioLink:
         if flags & 2:
             a = self.CAPTURE + (self.capture_write % self.N) * 8
             v = range(self.sent, self.sent + 16)
-            self.port.poke(a, b"".join(struct.pack("<ii", k, -k) for k in v))
+            self.port.poke(a, b"".join(struct.pack("<ii", *self.signal(k)) for k in v))
             self.sent += 16
             self.capture_write = self.capture_write + 16 & 0xFFFF
         if flags & 1:
@@ -167,8 +169,13 @@ class AudioLink:
                 a = self.PLAY + (self.play_read % self.N) * 8
                 self.played += struct.iter_unpack("<ii", self.port.peek(a, 128))
                 self.play_read = self.play_read + 16 & 0xFFFF
+                self.gaps += self.missing
+                self.missing = 0
             else:
                 self.under += 1
+                self.missing += 1
+        else:
+            self.missing = 0
         self._publish()
         self.next += self.period
         self.m.at(self.next, self._block)

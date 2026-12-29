@@ -80,6 +80,9 @@ uint32_t svc_audio_link_play(const int32_t *frames, uint32_t count);
 /// Get frames. Returns how many, a multiple of AUDIO_LINK_BURST_FRAMES.
 uint32_t svc_audio_link_capture(int32_t *frames, uint32_t count);
 
+/// Frames which nobody took in time since it started.
+uint32_t svc_audio_link_lost(void);
+
 /// Blocks which the DSP could not fill since it started.
 uint16_t svc_audio_link_underruns(void);
 

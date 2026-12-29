@@ -28,6 +28,8 @@ MODE_IRQ, MODE_SVC, MODE_SYS = 0x12, 0x13, 0x1F
 class Device:
     """Register file, subclasses add behaviour."""
 
+    waited = False  # Read in the same loop as a timer.
+
     def __init__(self, m, base):
         self.m, self.base, self.reg = m, base, {}
 
@@ -85,6 +87,7 @@ class Machine:
         ):
             self.uc.mmio_map(base, size, self._read, base, self._write, base)
 
+        self.instructions = 0
         self.uc.hook_add(unicorn.UC_HOOK_INTR, self._intr)
         self.uc.hook_add(unicorn.UC_HOOK_MEM_INVALID, self._invalid)
 
@@ -150,7 +153,7 @@ class Machine:
         d = self.find(a)
         if d is None:
             return 0
-        if d is not self.last:
+        if d is not self.last and not d.waited:
             self.last = None
         return d.read(a - d.base, size) & ((1 << 8 * size) - 1)
 
@@ -275,9 +278,12 @@ class Machine:
 
         cpsr = self.uc.reg_read(A.UC_ARM_REG_CPSR)
         if not cpsr & 0x80 and self.pc != MAGIC and self.aintc.pending():
-            i = self.aintc.current
-            self.irq_count[i] = self.irq_count.get(i, 0) + 1
-            self.exception(MODE_IRQ, 0x18, self.pc + 4)
+            self._interrupt()
+
+    def _interrupt(self):
+        i = self.aintc.current
+        self.irq_count[i] = self.irq_count.get(i, 0) + 1
+        self.exception(MODE_IRQ, 0x18, self.pc + 4)
 
     def run(self, ms=None, until=None):
         """Run until condition is true. False if time runs out."""
@@ -288,6 +294,14 @@ class Machine:
             if end is not None and self.now >= end:
                 return until is None
             self.step()
+
+    def count(self):
+        """Start counting in `instructions`."""
+
+        def block(uc, a, size, u):
+            self.instructions += size // 4
+
+        self.uc.hook_add(unicorn.UC_HOOK_BLOCK, block)
 
     def in_main(self):
         """Not in an interrupt nor in a critical section."""
@@ -308,12 +322,18 @@ class Machine:
         self.pc = fn
         if not self.run(ms, lambda: self.pc == MAGIC):
             raise Fault(f"timeout at pc {self.pc:#x}")
+        # Short functions end before the first chance to interrupt them.
+        while self.in_main() and self.aintc.pending():
+            self._interrupt()
+            if not self.run(ms, lambda: self.pc == MAGIC):
+                raise Fault(f"timeout in interrupt at pc {self.pc:#x}")
         return self.uc.reg_read(A.UC_ARM_REG_R0)
 
-    def where(self):
+    def where(self, pc=None):
         """Name of the function which contains the program counter."""
+        pc = self.pc if pc is None else pc
         best = max(
-            ((v, n) for n, v in self.symbols.items() if v & ~1 <= self.pc),
+            ((v, n) for n, v in self.symbols.items() if v & ~1 <= pc),
             default=(0, "?"),
         )
-        return f"{best[1]}+{self.pc - best[0]:#x}"
+        return f"{best[1]}+{pc - best[0]:#x}"
