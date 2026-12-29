@@ -15,6 +15,7 @@
 #include "dev_sd.h"
 #include "svc_audio_file.h"
 #include "svc_dsp.h"
+#include "svc_ipc.h"
 #include "svc_storage.h"
 
 #define FILES 2
@@ -43,12 +44,36 @@ static void _fail(uint32_t line) {
 static uint8_t g_out[FILES][SIZE + 32] __attribute__((aligned(32)));
 static uint8_t g_in[FILES][SIZE + 32] __attribute__((aligned(32)));
 
+static void _transferred(void *context, t_status status) {
+    EXPECT(status == SUCCESS);
+    xSemaphoreGive(context);
+}
+
+// Memory of the DSP, by both ways.
+static void _memory(uint32_t id, SemaphoreHandle_t done) {
+
+    uint32_t address = 0x00400000 + id * 0x10000;
+    uint32_t *out = (uint32_t *)g_out[id], *in = (uint32_t *)g_in[id];
+    t_ipc_request request = {.dsp_address = address, .buffer = in, .length = 8192,
+                             .callback = _transferred, .context = done};
+
+    memset(in, 0, SIZE);
+    EXPECT(svc_ipc_write(address, out, 8192) == SUCCESS);
+    EXPECT(svc_ipc_read(address + 4096, in, 4096) == SUCCESS);
+    EXPECT(memcmp(in, out + 1024, 4096) == 0);
+    EXPECT(svc_ipc_submit(&request) == SUCCESS);
+    EXPECT(xSemaphoreTake(done, 1000) == pdTRUE);
+    EXPECT(request.done && memcmp(in, out, 8192) == 0);
+}
+
 static void _files(void *p) {
 
     uint32_t id = (uint32_t)p;
     uint8_t *out = g_out[id] + id, *in = g_in[id] + id;
     char name[] = "FILE0.BIN";
     uint32_t length;
+
+    SemaphoreHandle_t done = xSemaphoreCreateBinary();
 
     name[4] += id;
 
@@ -74,10 +99,13 @@ static void _files(void *p) {
         EXPECT(dev_sd_read(block, in + 1, 6) == SUCCESS);
         EXPECT(memcmp(in + 1, out + 1, 6 * SD_BLOCK_SIZE) == 0);
 
+        _memory(id, done);
+
         ft_set_module_param(id, turn & 0xffff, turn * 0x01010101 + id);
         g_turns++;
     }
 
+    vSemaphoreDelete(done);
     xSemaphoreGive(g_finished);
     vTaskDelete(NULL);
 }

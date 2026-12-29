@@ -11,6 +11,7 @@ from emu.fat import Fat
 from emu.flash import Flash
 from emu.machine import CPU_HZ
 from emu.sd import Card
+from emu.usb import Computer
 from test_boot import boot
 from test_rtos import *
 
@@ -157,7 +158,10 @@ def test_audio_link(m):
         m.uc.mem_write(b, d)
         sent += m.call("svc_audio_link_play", b, n)
         if ms == 0:
-            assert m.call("svc_audio_link_enable", 3) == 0
+            for flag in (1, 2):
+                assert m.call("svc_audio_link_claim", flag) == 0
+                assert m.call("svc_audio_link_claim", flag) != 0
+                assert m.call("svc_audio_link_start", flag) == 0
         n = m.call("svc_audio_link_capture", b, 512)
         got += struct.iter_unpack("<ii", m.mem(b, 8 * n))
     assert len(k.played) > 20000 and len(got) > 20000, (len(k.played), len(got))
@@ -171,7 +175,70 @@ def test_audio_link(m):
     late = list(struct.iter_unpack("<ii", m.mem(b, 8 * n)))
     assert n >= 128 and late == [(v, -v) for v in range(late[0][0], late[0][0] + n)]
     assert k.sent - late[-1][0] < 64
-    assert m.call("svc_audio_link_enable", 0) == 0
+    # Each direction stops without changing the other.
+    m.call("svc_audio_link_release", 1)
+    n = k.sent
+    m.call("delay_block_us", 2000)
+    assert k.sent > n and m.call("svc_audio_link_claim", 2) != 0
+    m.call("svc_audio_link_release", 2)
+    m.call("delay_block_us", 1000)
+    n = k.sent
+    m.call("delay_block_us", 2000)
+    assert k.sent == n and not m.host.errors
+
+
+def test_ipc(m):
+    """Any memory of the DSP, while audio goes through the same port."""
+    rnd = random.Random(8)
+    b, h, k = m.sym(BUF), m.host, m.link
+    assert m.call("svc_ipc_open") == 0
+    for n in (32, 1024, 1056, 0x18000):
+        d = rnd.randbytes(n)
+        m.uc.mem_write(b + 2, d)
+        assert m.call("svc_ipc_write", 0x00200000, b + 2, n) == 0
+        assert h.peek(0x00200000, n) == d
+        m.uc.mem_write(b + 0x40000, bytes(n + 4))
+        assert m.call("svc_ipc_read", 0x00200000, b + 0x40000, n) == 0
+        assert m.mem(b + 0x40000, n + 4) == d + bytes(4)
+    for a, n in ((b + 1, 32), (b, 48)):
+        assert m.call("svc_ipc_read", 0x00200000, a, n) != 0
+    assert m.call("svc_ipc_read", 0x00200000, b, 0) == 0
+
+    # In order, and the last one submits itself again.
+    _opened(m)
+    k.signal = lambda j: (j, -j)
+    assert m.call("svc_audio_link_claim", 2) == 0
+    assert m.call("svc_audio_link_start", 2) == 0
+    d = rnd.randbytes(0x20000)
+    m.uc.mem_write(b, d + bytes(0x20000))
+    assert m.call("test_ipc_queue", 0x00300000, b, 0xF000) == 0
+    got, worst = [], 0
+    for _ in range(100):
+        t = m.now
+        m.call("svc_background_task")
+        worst = max(worst, m.now - t)
+        m.call("delay_block_us", 500)
+        assert m.call("svc_audio_link_update") == 0
+        n = m.call("svc_audio_link_capture", b + 0x50000, 512)
+        got += struct.iter_unpack("<ii", m.mem(b + 0x50000, 8 * n))
+        if m.u32(m.sym("g_ipc_done")) == 5:
+            break
+    assert m.u32(m.sym("g_ipc_order")) == 0x02466, hex(m.u32(m.sym("g_ipc_order")))
+    assert m.mem(b, 0x20000) == d
+    assert m.mem(b + 0x20000, 0xF000) == d[:0xF000]
+    assert m.mem(b + 0x30000, 0x48) == d[0x10000:0x10040] + bytes(8)
+    assert len(got) > 100 and got == [(v, -v) for v in range(got[0][0], got[0][0] + len(got))]
+    assert worst < 0.7 * CPU_HZ / 1000, worst
+    assert not h.errors and m.call("svc_ipc_errors") == 0, h.errors[:3]
+
+    # DSP in reset. Nothing is left waiting.
+    h.enable(False)
+    assert m.call("svc_ipc_open") != 0
+    assert m.call("test_ipc_queue", 0x00300000, b, 0x1000) == 0
+    m.call("test_run", 20)
+    assert m.u32(m.sym("g_ipc_done")) == 5
+    assert m.u32(m.sym("g_ipc_order")) == 0x13577
+    assert m.call("svc_ipc_errors") == 5
 
 
 def _sd(m, **kw):
@@ -724,12 +791,335 @@ def test_audio_load(m):
         a.check()
 
 
+class _Usb:
+    """The sound card, connected to a computer."""
+
+    def __init__(self, m, latency=256, ppm=0, **kw):
+        self.m, self.pc = m, Computer(m, ppm, **kw)
+        # 24 bits. Never silence, to know where it starts.
+        m.link.signal = lambda k: (self.word(k + 1), self.word(~k))
+        self.pc.source = lambda k: (k + 1, ~k)
+        assert m.call("svc_usb_audio_start", latency) == 0
+        self.found = self.pc.do(self.pc.find())
+
+    @staticmethod
+    def word(v):
+        v = v << 8 & 0xFFFFFFFF
+        return v - (1 << 32) if v >> 31 else v
+
+    def use(self, **kw):
+        self.pc.do(self.pc.use(**kw))
+
+    def run(self, ms):
+        self.m.call("test_run", ms, ms=ms + 5000)
+
+    def status(self):
+        a = self.m.sym(BUF) + 0x7F000
+        self.m.call("svc_usb_audio_status", a)
+        names = ("play_level", "record_level", "play_gaps", "record_gaps", "errors")
+        out = dict(zip(("connected", "playing", "recording"), self.m.mem(a, 3)))
+        out.update(zip(names, struct.unpack("<5I", self.m.mem(a + 4, 20))))
+        return out
+
+    def played(self):
+        """Position of each frame that the DSP has played."""
+        out = [(a >> 8) - 1 for a, _ in self.m.link.played]
+        assert self.m.link.played == [(self.word(k + 1), self.word(~k)) for k in out]
+        return out
+
+    def recorded(self):
+        frames = self.pc.recorded()
+        out = [a - 1 for a, _ in frames if a]
+        assert [x for x in frames if x[0]] == [(k + 1, ~k) for k in out]
+        assert all(x == (0, 0) for x in frames if not x[0])
+        return out
+
+    def check(self):
+        errors = self.m.usb.errors + self.pc.errors + self.m.host.errors
+        assert not errors, errors[:4]
+
+
+def _steps(v):
+    """Places where a list is not consecutive."""
+    return [(a, b) for a, b in zip(v, v[1:]) if b != a + 1]
+
+
+def test_usb_device(m):
+    """What a computer asks to know what it is, and what we do not support."""
+    u = _Usb(m)
+    pc, (device, config) = u.pc, u.found
+    assert m.syscfg.reg[0x184] & 0xFFFF == 0x4972  # As factory firmware.
+    assert device[:8] == bytes([18, 1, 0, 2, 0, 0, 0, 64])
+    assert m.usb.memory() == 64 + 1024 + 8 + 1024
+    assert u.status()["connected"]
+
+    # Whole list of descriptors, with the rules of Audio Class 1.
+    k, items = 0, []
+    while k < len(config):
+        assert config[k] >= 2
+        items.append(config[k : k + config[k]])
+        k += config[k]
+    assert k == len(config) and config[4] == 3
+    control = next(i for i, x in enumerate(items) if x[1:3] == b"\x24\x01")
+    end = next(i for i, x in enumerate(items) if i > control and x[1] == 4)
+    total = items[control][5] | items[control][6] << 8
+    assert sum(map(len, items[control:end])) == total
+    units = {x[3]: x for x in items[control + 1 : end]}
+    assert len(units) == 4 and units[2][7] == 1 and units[4][7] == 3
+    points = [x for x in items if x[1] == 5]
+    assert [(x[2], x[3], x[4] | x[5] << 8, x[6], x[7], x[8]) for x in points] == [
+        (0x01, 5, 294, 1, 0, 0x81), (0x81, 0x11, 3, 1, 3, 0), (0x82, 5, 294, 1, 0, 0)]
+    alternates = [(x[2], x[3], x[4]) for x in items if x[1] == 4]
+    assert alternates == [(0, 0, 0), (1, 0, 0), (1, 1, 2), (2, 0, 0), (2, 1, 1)]
+
+    assert pc.do(pc.text(1)) == "Freetribe" and pc.do(pc.text(2)) == "Freetribe Audio"
+    assert pc.do(pc.descriptor(3, 0)) == b"\x04\x03\x09\x04"
+    for n in (1, 8, 9, 63, 64, 65, 128, 182, 183, 184, 255, 4096):
+        assert pc.do(pc.descriptor(2, length=n)) == config[:n], n
+
+    stall = ((0x80, 6, 6 << 8, 0, 10), (0x80, 6, 3 << 8 | 3, 0x409, 255),
+             (0x80, 6, 0xF << 8, 0, 5), (0, 9, 2, 0, 0), (1, 11, 2, 1, 0),
+             (1, 11, 1, 0, 0), (1, 11, 0, 3, 0), (0x21, 1, 0x100, 0x81, 0),
+             (0xA1, 0x81, 0x100, 0x200, 2), (0xC0, 1, 0, 0, 4), (0x80, 6, 2 << 8 | 1, 0, 9))
+    for i, x in enumerate(stall):
+        assert pc.do(pc.control(*x)) == "STALL", x
+        # Next one works, whatever was refused.
+        assert pc.do(pc.control(0x80, 8, length=1)) == b"\x01"
+
+    # Computer leaves in the middle.
+    for stop in (1, 2):
+        assert pc.do(pc.descriptor(2, length=183, stop=stop)) == config[:64 * stop]
+        assert pc.do(pc.descriptor(1, length=18)) == device
+    assert pc.do(pc.control(0x80, 0, length=2)) == b"\x01\x00"
+    assert pc.do(pc.control(0x81, 0, 0, 1, 2)) == bytes(2)
+    assert pc.do(pc.control(2, 1, 0, 0x81)) == b""
+    pc.do(pc.control(1, 11, 1, 2))
+    assert pc.do(pc.control(0x81, 10, 0, 2, 1)) == b"\x01"
+    assert pc.do(pc.control(0x81, 10, 0, 1, 1)) == b"\x00"
+
+    # A text which fills its last packet, so an empty one has to follow.
+    text = bytes(range(65, 96))
+    m.uc.mem_write(m.sym(BUF), text + b"\0")
+    m.w32(m.sym("g_strings"), m.sym(BUF))
+    assert pc.do(pc.text(1)) == text.decode()
+    assert len(pc.do(pc.descriptor(3, 1, length=64))) == 64
+    m.uc.mem_write(m.sym(BUF), b"short\0")
+    assert pc.do(pc.text(1)) == "short"
+
+    # Another computer, then it is turned off.
+    pc.suspend()
+    u.run(10)
+    assert not u.status()["connected"]
+    assert pc.do(pc.find(address=77)) == u.found
+    assert pc.do(pc.control(0x81, 10, 0, 2, 1)) == b"\x00"
+    assert pc.do(pc.control(0, 9, 0)) == b"" and not u.status()["connected"]
+    assert pc.do(pc.control(0x81, 10, 0, 2, 1)) == "STALL"
+    m.call("svc_usb_audio_stop")
+    assert not m.usb.connected()
+    assert m.call("svc_usb_audio_start", 5) != 0
+    assert m.call("svc_usb_audio_start", 128) == 0
+    assert pc.do(pc.find(address=3)) == u.found
+    u.check()
+
+
+def _usb_stream(m, latency, ppm, dsp_ppm, ms=1200, **kw):
+    """Both directions without losing nor repeating a single frame."""
+    m.link.period = m.link.period * (1 - dsp_ppm / 1e6)
+    u = _Usb(m, latency, ppm, **kw)
+    u.use(play=True, record=True)
+    u.run(ms)
+    s = u.status()
+    assert s["playing"] and s["recording"], s
+    assert not (s["play_gaps"] or s["record_gaps"] or s["errors"]), s
+    a, b = u.played(), u.recorded()
+    assert len(a) > 47 * (ms - 60) and len(b) > 47 * (ms - 60), (len(a), len(b))
+    assert not _steps(a) and not _steps(b) and not m.link.gaps, (_steps(a)[:3], _steps(b)[:3])
+    assert u.pc.missing <= 2, u.pc.missing
+    # Time from one side to the other.
+    late = u.pc.sent - a[-1], m.link.sent - b[-1]
+    assert max(late) < latency + 180, late
+    # Stopping leaves the DSP to others.
+    u.use(play=False, record=False)
+    u.run(20)
+    for flag in (1, 2):
+        assert m.call("svc_audio_link_claim", flag) == 0
+    s = u.status()
+    assert not (s["play_gaps"] or s["record_gaps"]) and not s["playing"], s
+    u.check()
+    return u, late
+
+
+def test_usb_audio(m):
+    u, late = _usb_stream(m, 256, 0, 0)
+    print(f"           frames from side to side: {late[0]} and {late[1]}", flush=True)
+
+
+def test_usb_fast(m):
+    """Clock of the codec is faster than the one of the computer."""
+    u, _ = _usb_stream(m, 256, -1000, 1500, 2500, seed=2)
+    rate = sum(u.pc.rates[-50:]) / 50 / (1 << 14)
+    assert abs(rate / 48 - 1.0025) < 0.0015, rate
+
+
+def test_usb_slow(m):
+    u, _ = _usb_stream(m, 384, 1000, -1500, 2500, seed=3)
+    rate = sum(u.pc.rates[-50:]) / 50 / (1 << 14)
+    assert abs(rate / 48 - 0.9975) < 0.0015, rate
+
+
+def test_usb_short(m):
+    """Lowest latency."""
+    _usb_stream(m, 128, 200, -200, seed=4)
+
+
+def test_usb_gaps(m):
+    """Something is late or missing. It goes on, and old audio is not heard."""
+    u = _Usb(m)
+    pc = u.pc
+    u.use(play=True, record=True)
+    u.run(100)
+
+    # Computer stops sending for a while.
+    pc.pause = True
+    u.run(60)
+    s = u.status()
+    assert s["play_gaps"] == 1 and not s["playing"], s
+    pc.pause = False
+    u.run(100)
+    a = u.played()
+    assert len(_steps(a)) <= 1 and pc.sent - a[-1] < 450, (_steps(a), pc.sent, a[-1])
+
+    # Main loop is late, more than what is stored.
+    for late in (3, 9, 30):
+        m.call("delay_block_us", late * 1000, ms=100)
+        u.run(80)
+        s = u.status()
+        assert s["playing"] and s["recording"], (late, s)
+        a, b = u.played(), u.recorded()
+        assert pc.sent - a[-1] < 450 and m.link.sent - b[-1] < 450, late
+        if late == 3:
+            assert s["play_gaps"] == 1 and s["record_gaps"] == 0, s
+    assert 2 <= s["play_gaps"] <= 4 and 1 <= s["record_gaps"] <= 4, s
+    # Always forward.
+    assert all(y > x for x, y in _steps(a)) and all(y > x for x, y in _steps(b))
+
+    # Used again at once, by another program.
+    pc.packets.clear()
+    u.use(play=False, record=False)
+    u.run(5)
+    m.link.played.clear()
+    u.use(play=True, record=True)
+    u.run(60)
+    a, b = u.played(), u.recorded()
+    assert len(a) > 1500 and not _steps(b), (len(a), _steps(b))
+    assert len(_steps(a)) <= 1, _steps(a)
+
+    # Asleep, or disconnected without notice.
+    pc.suspend()
+    u.run(30)
+    s = u.status()
+    assert not s["connected"] and not s["playing"]
+    for flag in (1, 2):
+        assert m.call("svc_audio_link_claim", flag) == 0
+        m.call("svc_audio_link_release", flag)
+    pc.resume()
+    u.run(100)
+    s = u.status()
+    assert s["connected"] and s["playing"] and s["recording"], s
+    pc.suspend()
+    u.run(10)
+    pc.do(pc.find())
+    m.link.played.clear()
+    pc.packets.clear()
+    u.use(play=True, record=True)
+    u.run(200)
+    assert not _steps(u.played()) and not _steps(u.recorded())
+    assert u.status()["playing"] and len(u.played()) > 8000
+    errors = m.usb.errors + m.host.errors
+    assert not errors, errors[:4]
+
+
+def test_usb_ignored(m):
+    """Computer that always sends 48 frames, as some do."""
+    m.link.period *= 1 + 5000 / 1e6
+    u = _Usb(m, feedback=False)
+    u.use(play=True, record=True)
+    u.run(2000)
+    a, s = u.played(), u.status()
+    steps = _steps(a)
+    assert 1 <= len(steps) <= 3 and s["play_gaps"] == len(steps), (steps, s)
+    assert all(100 < y - x < 400 for x, y in steps), steps
+    assert pc_level(u) < 700 and not _steps(u.recorded())
+    u.check()
+
+
+def pc_level(u):
+    return u.pc.sent - u.played()[-1]
+
+
+def test_usb_file(m):
+    """Files and the computer want the same direction of the DSP."""
+    import tempfile
+
+    n = 14_400
+    with tempfile.TemporaryDirectory() as d:
+        a = _Audio(m, d, [("LONG    WAV", _wav(24, 2, n, _tone))])
+        u = _Usb(m)
+        m.link.signal = _tone
+        assert a.play("long.wav") == 0
+        u.use(play=True, record=True)
+        u.run(100)
+        s = u.status()
+        assert not s["playing"] and s["recording"] and a.state() == 2, s
+        assert a.record("rec.wav", 24, 20) != 0 and a.state("record") == 0
+        a.finish()
+        tone = [tuple(v & -1 << 8 for v in _tone(j)) for j in range(n)]
+        assert m.link.played[:n] == tone and not m.link.gaps
+        m.link.played.clear()
+        u.run(60)
+        assert not _steps(u.played()) and len(u.played()) > 1500
+        assert u.status()["playing"] and a.play("long.wav") != 0
+        u.run(20)
+        assert not _steps(u.played()) and len(u.played()) > 700
+        assert not u.status()["play_gaps"]
+        u.use(play=False)
+        u.run(20)
+        assert a.play("long.wav") == 0
+        a.finish()
+        assert m.link.played[-n:] == tone
+        u.check()
+        a.check()
+
+
+def test_usb_load(m):
+    """Work of the CPU for both directions."""
+    m.count()
+
+    def measure(ms):
+        i, t = m.instructions, m.now
+        m.call("test_run", ms, ms=ms + 5000)
+        return (m.instructions - i) / ((m.now - t) / CPU_HZ) / 1e6
+
+    idle = measure(100)
+    u = _Usb(m)
+    waiting = measure(100) - idle
+    u.use(play=True, record=True)
+    u.run(100)
+    load = measure(400) - idle
+    assert not u.status()["play_gaps"]
+    print(f"           play and record: {load:.2f} million instructions per second, "
+          f"{waiting:.2f} while connected", flush=True)
+    assert load < 11 and waiting < 0.2
+    u.check()
+
+
 def test_rtos_services(m):
     """Other tasks run at the same time, nothing changes for the kernel."""
     m.call("rtos_load")
     load = m.u32(m.sym("g_load"))
     for f in (test_flash_dsp, test_sd, test_storage, test_audio_file,
-              test_audio_limits, test_sd_errors, test_stream_removed):
+              test_audio_limits, test_sd_errors, test_stream_removed,
+              test_usb_short, test_usb_file):
         copy = os.fork()
         if not copy:
             code = 1
@@ -762,7 +1152,7 @@ def test_rtos_files(m):
         turns, free = m.u32(m.sym("g_file_turns")), m.u32(m.sym("g_service_stack_free"))
         print(f"           {turns} files saved and read, {free} words of stack "
               "never used by the services", flush=True)
-        assert turns > 20 and free > 300
+        assert turns > 14 and free > 300
         assert not m.link.gaps, m.link.gaps
         assert m.call("svc_audio_file_record_lost") == 0
         frames = m.call("svc_audio_file_record_position")

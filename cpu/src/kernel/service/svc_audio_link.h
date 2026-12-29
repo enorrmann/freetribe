@@ -67,9 +67,15 @@ t_status svc_audio_link_open(void);
 /// Read counters of the DSP. Call before the functions below.
 t_status svc_audio_link_update(void);
 
-/// Enable AUDIO_LINK_PLAY, AUDIO_LINK_CAPTURE or both. 0 stops.
-/// Queue some frames before enabling AUDIO_LINK_PLAY, they are the latency.
-t_status svc_audio_link_enable(uint16_t flags);
+/// Reserve AUDIO_LINK_PLAY or AUDIO_LINK_CAPTURE. Each one has only one user at
+/// a time, returns ERROR if there is another. Does not need the DSP.
+t_status svc_audio_link_claim(uint16_t flag);
+
+/// Queue some frames before starting AUDIO_LINK_PLAY, they are the latency.
+t_status svc_audio_link_start(uint16_t flag);
+
+/// Stop, and let others use it.
+void svc_audio_link_release(uint16_t flag);
 
 /// Frames sent and not yet played.
 uint32_t svc_audio_link_play_level(void);

@@ -126,27 +126,22 @@ void delay_block_us(uint32_t time) {
 //
 bool delay_us(t_delay_state *state) {
 
-    uint32_t current_count = 0;
-    uint32_t delta = 0;
-
     if (!state->expired) {
 
-        if (state->elapsed_us < state->delay_time) {
+        uint32_t current_count = delay_get_current_count();
 
-            current_count = delay_get_current_count();
+        state->elapsed_cycles += _count_delta(state->start_time, current_count);
+        state->start_time = current_count;
 
-            state->elapsed_cycles +=
-                _count_delta(state->start_time, current_count);
+        // Compiles to a single UMULL, there is no divide instruction.
+        uint32_t delta = state->elapsed_cycles / CYCLES_PER_US;
 
-            // Compiles to a single UMULL, there is no divide instruction.
-            delta = state->elapsed_cycles / CYCLES_PER_US;
+        state->elapsed_us += delta;
+        state->elapsed_cycles -= delta * CYCLES_PER_US;
 
-            state->elapsed_us += delta;
-            state->elapsed_cycles -= delta * CYCLES_PER_US;
-
-            state->start_time = current_count;
-
-        } else {
+        // In the same call. Something that looks once each ms would be a whole
+        // ms late if it had to ask again.
+        if (state->elapsed_us >= state->delay_time) {
             state->elapsed_us = 0;
             state->elapsed_cycles = 0;
             state->expired = true;

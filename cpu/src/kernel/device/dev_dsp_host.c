@@ -202,6 +202,7 @@ uint32_t dev_dsp_host_errors(void) { return g_errors; }
 static bool _host_wait(uint32_t mask) {
 
     t_delay_state timeout;
+    bool expired;
 
     // Usually true the first time, do not pay for the timer.
     for (uint32_t i = 0; i < 16; i++) {
@@ -212,11 +213,15 @@ static bool _host_wait(uint32_t mask) {
 
     delay_start(&timeout, HOST_TIMEOUT_US);
 
-    while (!delay_us(&timeout)) {
+    do {
+        // Looks once more after the time ends, as another task could have used
+        // all of it.
+        expired = delay_us(&timeout);
+
         if ((HOST_PORT_COMMAND & (HOST_RESERVED | mask)) == mask) {
             return true;
         }
-    }
+    } while (!expired);
 
     return false;
 }

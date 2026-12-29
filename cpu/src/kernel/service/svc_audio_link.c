@@ -45,10 +45,9 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "knl_sched.h"
 
-#include "dev_dsp_host.h"
-
 #include "svc_audio_link.h"
 #include "svc_dsp.h"
+#include "svc_ipc.h"
 
 /*----- Macros -------------------------------------------------------*/
 
@@ -72,6 +71,8 @@ static bool g_play_synced = false;
 
 // Playback and capture can be used from different tasks.
 static t_knl_lock g_lock;
+
+static uint16_t g_claimed = 0;
 
 static bool g_asked = false;
 static bool g_open = false;
@@ -102,19 +103,43 @@ t_status svc_audio_link_update(void) {
 
     knl_lock(&g_lock);
     t_status status =
-        dev_dsp_host_read(svc_dsp_audio_link(), &g_status, sizeof(g_status));
+        svc_ipc_read(svc_dsp_audio_link(), &g_status, sizeof(g_status));
     knl_unlock(&g_lock);
 
     return status;
 }
 
-t_status svc_audio_link_enable(uint16_t flags) {
+t_status svc_audio_link_claim(uint16_t flag) {
 
     knl_lock(&g_lock);
-    t_status status = _enable(flags);
+
+    bool available = !(g_claimed & flag);
+    g_claimed |= flag;
+
+    knl_unlock(&g_lock);
+
+    return available ? SUCCESS : ERROR;
+}
+
+t_status svc_audio_link_start(uint16_t flag) {
+
+    knl_lock(&g_lock);
+    t_status status = _enable(g_control.flags | flag);
     knl_unlock(&g_lock);
 
     return status;
+}
+
+void svc_audio_link_release(uint16_t flag) {
+
+    knl_lock(&g_lock);
+
+    if (g_control.flags & flag) {
+        _enable(g_control.flags & ~flag);
+    }
+    g_claimed &= ~flag;
+
+    knl_unlock(&g_lock);
 }
 
 uint32_t svc_audio_link_play_level(void) {
@@ -160,13 +185,13 @@ static t_status _open(void) {
 
         if (!g_asked) {
             g_asked = true;
-            dev_dsp_host_init();
+            svc_ipc_open();
             svc_dsp_get_audio_link();
         }
         return WARNING;
     }
 
-    if (!dev_dsp_host_ready() || svc_audio_link_update() != SUCCESS) {
+    if (svc_ipc_open() != SUCCESS || svc_audio_link_update() != SUCCESS) {
         return ERROR;
     }
 
@@ -230,9 +255,9 @@ static uint32_t _play(const int32_t *frames, uint32_t count) {
             length = total - done;
         }
 
-        if (dev_dsp_host_write(g_status.play_address + index * FRAME_SIZE,
-                               frames + done * AUDIO_LINK_CHANNELS,
-                               length * FRAME_SIZE) != SUCCESS) {
+        if (svc_ipc_write(g_status.play_address + index * FRAME_SIZE,
+                          frames + done * AUDIO_LINK_CHANNELS,
+                          length * FRAME_SIZE) != SUCCESS) {
             return 0;
         }
 
@@ -275,9 +300,9 @@ static uint32_t _capture(int32_t *frames, uint32_t count) {
             length = total - done;
         }
 
-        if (dev_dsp_host_read(g_status.capture_address + index * FRAME_SIZE,
-                              frames + done * AUDIO_LINK_CHANNELS,
-                              length * FRAME_SIZE) != SUCCESS) {
+        if (svc_ipc_read(g_status.capture_address + index * FRAME_SIZE,
+                         frames + done * AUDIO_LINK_CHANNELS,
+                         length * FRAME_SIZE) != SUCCESS) {
             return done;
         }
 
@@ -290,8 +315,8 @@ static uint32_t _capture(int32_t *frames, uint32_t count) {
 
 static t_status _write_control(void) {
 
-    return dev_dsp_host_write(g_status.control_address, &g_control,
-                              sizeof(g_control));
+    return svc_ipc_write(g_status.control_address, &g_control,
+                         sizeof(g_control));
 }
 
 static uint32_t _whole_bursts(uint32_t count, uint32_t limit) {

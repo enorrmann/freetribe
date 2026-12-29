@@ -5,6 +5,7 @@ import struct
 from .hostdp import AudioLink, HostPort
 from .machine import CPU_HZ, Device
 from .sd import Mmcsd
+from .usb import Usb
 
 
 class Aintc(Device):
@@ -516,4 +517,5 @@ def standard(m):
     m.sd = m.attach(0x01C40000, Mmcsd(m))
     m.host = m.attach(0x60000000, HostPort(m))
     m.link = AudioLink(m, m.host)
+    m.usb = m.attach(0x01E00000, Usb(m), 0x800)
     return m

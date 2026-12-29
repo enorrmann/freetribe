@@ -69,7 +69,8 @@ typedef enum {
 
 /*----- Extern function prototypes -----------------------------------*/
 
-/// Start and return. Card must be mounted.
+/// Start and return. Card must be mounted. Returns ERROR if something else is
+/// playing, as USB audio.
 t_status svc_audio_file_play(const char *path);
 
 /// Start and return. Space for `seconds` is reserved, and what is not used is

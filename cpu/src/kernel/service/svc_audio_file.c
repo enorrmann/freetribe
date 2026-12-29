@@ -129,8 +129,6 @@ static uint8_t g_record_buffer[BUFFER_SIZE] __attribute__((aligned(32)));
 static int32_t g_samples[STEP_FRAMES * CHANNELS] __attribute__((aligned(32)));
 static int32_t g_packed[STEP_FRAMES * CHANNELS] __attribute__((aligned(32)));
 
-static t_knl_lock g_link_lock;
-static uint16_t g_link_flags = 0;
 static uint32_t g_link_lost;
 
 static t_delay_state g_period;
@@ -140,7 +138,9 @@ static t_delay_state g_period;
 /*----- Static function prototypes -----------------------------------*/
 
 static t_status _play_start(const char *path);
+static t_status _play_open(const char *path);
 static t_status _record_start(const char *path, uint8_t bits, uint32_t seconds);
+static t_status _record_open(const char *path, uint32_t seconds);
 static void _task(void);
 static void _play_task(void);
 static void _record_task(void);
@@ -150,7 +150,7 @@ static void _play_finish(t_audio_file_state state);
 static t_status _record_finish(t_audio_file_state state);
 
 static bool _active(const t_audio_file *file);
-static t_status _link(uint16_t set, uint16_t clear);
+static bool _linked(const t_audio_file *file);
 static bool _link_wait(t_audio_file *file);
 static t_status _wav_parse(FIL *file, t_audio_file *info);
 static void _wav_header(const t_audio_file *info, uint32_t size,
@@ -218,13 +218,35 @@ static bool _active(const t_audio_file *file) {
            file->state != AUDIO_FILE_FAILED;
 }
 
+/// True if it is exchanging audio with the DSP.
+static bool _linked(const t_audio_file *file) {
+
+    return file->state == AUDIO_FILE_RUNNING ||
+           file->state == AUDIO_FILE_ENDING;
+}
+
 static t_status _play_start(const char *path) {
 
     _play_finish(AUDIO_FILE_STOPPED);
 
-    if (svc_background_add(_task) != SUCCESS) {
+    if (svc_background_add(_task) != SUCCESS ||
+        svc_audio_link_claim(AUDIO_LINK_PLAY) != SUCCESS) {
         return ERROR;
     }
+
+    if (_play_open(path) != SUCCESS) {
+        svc_audio_link_release(AUDIO_LINK_PLAY);
+        return ERROR;
+    }
+
+    g_play.frames = 0;
+    delay_start(&g_play.timeout, OPEN_TIMEOUT_US);
+    g_play.state = AUDIO_FILE_STARTING;
+
+    return SUCCESS;
+}
+
+static t_status _play_open(const char *path) {
 
     FIL *file = &g_play.stream.file;
 
@@ -241,27 +263,39 @@ static t_status _play_start(const char *path) {
         return ERROR;
     }
 
-    g_play.frames = 0;
-    delay_start(&g_play.timeout, OPEN_TIMEOUT_US);
-    g_play.state = AUDIO_FILE_STARTING;
-
     return SUCCESS;
 }
 
 static t_status _record_start(const char *path, uint8_t bits,
                               uint32_t seconds) {
 
-    t_wav_header header;
-
     _record_finish(AUDIO_FILE_STOPPED);
 
-    if ((bits != 16 && bits != 24) || svc_background_add(_task) != SUCCESS) {
+    if ((bits != 16 && bits != 24) || svc_background_add(_task) != SUCCESS ||
+        svc_audio_link_claim(AUDIO_LINK_CAPTURE) != SUCCESS) {
         return ERROR;
     }
 
     g_record.channels = CHANNELS;
     g_record.bytes = bits / 8;
     g_record.frame_size = CHANNELS * g_record.bytes;
+
+    if (_record_open(path, seconds) != SUCCESS) {
+        svc_audio_link_release(AUDIO_LINK_CAPTURE);
+        return ERROR;
+    }
+
+    g_record.frames = 0;
+    g_record.lost = 0;
+    delay_start(&g_record.timeout, OPEN_TIMEOUT_US);
+    g_record.state = AUDIO_FILE_STARTING;
+
+    return SUCCESS;
+}
+
+static t_status _record_open(const char *path, uint32_t seconds) {
+
+    t_wav_header header;
 
     // More would not fit in a file. Also avoids an overflow below.
     uint32_t seconds_max =
@@ -278,11 +312,6 @@ static t_status _record_start(const char *path, uint8_t bits,
     _wav_header(&g_record, size, &header);
     svc_stream_write(&g_record.stream, &header, sizeof(header));
 
-    g_record.frames = 0;
-    g_record.lost = 0;
-    delay_start(&g_record.timeout, OPEN_TIMEOUT_US);
-    g_record.state = AUDIO_FILE_STARTING;
-
     return SUCCESS;
 }
 
@@ -292,13 +321,15 @@ static void _task(void) {
         return;
     }
 
+    bool linked = _linked(&g_play) || _linked(&g_record);
+
     // Moving many frames at once costs less than a few each time.
-    if (g_link_flags && !delay_us(&g_period)) {
+    if (linked && !delay_us(&g_period)) {
         return;
     }
     delay_start(&g_period, PERIOD_US);
 
-    bool failed = g_link_flags && svc_audio_link_update() != SUCCESS;
+    bool failed = linked && svc_audio_link_update() != SUCCESS;
 
     // If one is being started or stopped, the other must not wait for it.
     if (_active(&g_play) && knl_try_lock(&g_play.lock)) {
@@ -368,7 +399,7 @@ static void _play_task(void) {
     case AUDIO_FILE_STARTING:
         g_play.state = AUDIO_FILE_RUNNING;
 
-        if (_link(AUDIO_LINK_PLAY, 0) != SUCCESS) {
+        if (svc_audio_link_start(AUDIO_LINK_PLAY) != SUCCESS) {
             _play_finish(AUDIO_FILE_FAILED);
         }
         break;
@@ -442,7 +473,7 @@ static void _play_finish(t_audio_file_state state) {
         return;
     }
 
-    _link(0, AUDIO_LINK_PLAY);
+    svc_audio_link_release(AUDIO_LINK_PLAY);
     svc_stream_close(&g_play.stream, NULL, 0);
 
     g_play.state = state;
@@ -456,7 +487,7 @@ static void _record_task(void) {
             return;
         }
 
-        if (_link(AUDIO_LINK_CAPTURE, 0) != SUCCESS) {
+        if (svc_audio_link_start(AUDIO_LINK_CAPTURE) != SUCCESS) {
             _record_finish(AUDIO_FILE_FAILED);
             return;
         }
@@ -516,7 +547,7 @@ static t_status _record_finish(t_audio_file_state state) {
         return SUCCESS;
     }
 
-    _link(0, AUDIO_LINK_CAPTURE);
+    svc_audio_link_release(AUDIO_LINK_CAPTURE);
 
     _wav_header(&g_record, g_record.frames * g_record.frame_size, &header);
 
@@ -524,19 +555,6 @@ static t_status _record_finish(t_audio_file_state state) {
         svc_stream_close(&g_record.stream, &header, sizeof(header));
 
     g_record.state = status == SUCCESS ? state : AUDIO_FILE_FAILED;
-
-    return status;
-}
-
-/// Change what is enabled, keeping the other direction as it was.
-static t_status _link(uint16_t set, uint16_t clear) {
-
-    knl_lock(&g_link_lock);
-
-    g_link_flags = (g_link_flags | set) & ~clear;
-    t_status status = svc_audio_link_enable(g_link_flags);
-
-    knl_unlock(&g_link_lock);
 
     return status;
 }

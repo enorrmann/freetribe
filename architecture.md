@@ -95,7 +95,7 @@ ejemplo que ya funcione en este equipo.
 | --- | --- | --- | --- |
 | 16 | MMCSD0 | 4 | 7 |
 | 11, 12 | EDMA3 (fin, error) | – | 4 |
-| 58 | USB0 | 3 | – |
+| 58 | USB0 | 3 | 8 |
 | 53 | UART1 (MIDI) | 6 | 6 |
 | 25 | UART0 (panel) | 7 | 7 |
 | 56 | SPI1 (DSP) | – | 5 |
@@ -228,6 +228,25 @@ segundo EDMA. En teoría cada bloque podría salir solo, sin la CPU. El manual n
 aclara si cada flanco genera un evento cuando quedó otro pendiente, así que no se
 usa hasta probarlo en el equipo.
 
+**Servicio `svc_ipc`** [F]: lectura y escritura de cualquier dirección del DSP para las
+aplicaciones y para el resto del kernel. Todo lo que usa el puerto pasa por acá, también
+el audio, así que se puede usar a la vez que USB, archivos y grabación, y desde varias
+tareas.
+
+| Función | Qué hace |
+| --- | --- |
+| `svc_ipc_open` | Prepara el puerto. Da `ERROR` hasta que el DSP lo habilita |
+| `svc_ipc_read`, `svc_ipc_write` | Vuelven con todos los datos ya copiados |
+| `svc_ipc_submit` | Pone un pedido en cola y vuelve. Avisa con `done` y un callback |
+
+- Los largos son múltiplos de 32 bytes y los búferes de la CPU están alineados a 2.
+- El puerto queda libre cada 1 KB (unos 55 µs), así que un envío largo no corta el audio.
+- La cola mueve hasta 8 KB por vuelta del kernel, unos 0,43 ms en el emulador.
+- Los callbacks corren fuera de interrupción y pueden volver a pedir.
+- Si el DSP no contesta, cada pedido termina con `ERROR` y sigue el próximo.
+- Siempre empieza la CPU. Para que el DSP ofrezca datos, el módulo deja una dirección en
+  un parámetro y la CPU la lee. El DSP no puede empezar una transferencia por su cuenta.
+
 ### 3.3 Audio entre CPU y DSP
 
 Dos anillos de 512 cuadros (10,7 ms) en la memoria L1 B del DSP, uno para cada
@@ -241,6 +260,9 @@ copia nada para el enlace.
   leen a medio actualizar.
 - La CPU pregunta la dirección con el mensaje `SYSTEM_GET_AUDIO_LINK`.
 - Apagado cuesta una comparación por bloque.
+- Cada sentido tiene **un solo dueño** por vez (`svc_audio_link_claim` y `release`): un
+  archivo y el USB no se pisan, y se puede reproducir un archivo mientras la
+  computadora graba.
 
 ## 4. DSP: ADSP-BF523
 
@@ -364,7 +386,7 @@ Detalles del controlador:
 
 Medido en el emulador, reproduciendo y grabando estéreo a la vez, con pausas de 300 ms de
 la tarjeta: ningún corte y ningún cuadro perdido. A 24 bits en los dos sentidos la CPU
-ejecuta 5,0 millones de instrucciones por segundo (release), el **1,6 %** de 300 millones.
+ejecuta 5,2 millones de instrucciones por segundo (release), el **1,7 %** de 300 millones.
 Más de la mitad es mover el audio por Host DMA con la CPU; la tarjeta casi no cuesta. Las
 esperas de bus y los fallos de caché no están incluidos: hay que medirlos en el equipo.
 
@@ -382,15 +404,62 @@ tarjeta y protección de escritura. [?]
   `POWER |= 0x21`. [K]
 - Orden de inicio: `CTRLR = 1` (reset, esperar a que el bit 0 vuelva a 0), PHY,
   `POWER`, interrupciones. [K]
-- Freetribe todavía no tiene driver. En `cpu/lib/am1802-csl` hay código base de
-  TI para USB, CPPI 4.1 y EDMA.
+- Para habilitar interrupciones se escribe `INTMSKSETR`, en **`+0x30`**. [D]
+- Los registros de interrupción del núcleo (`INTRUSB`, `INTRTX`, `INTRRX`) **no se leen**
+  en este modo: leerlos borra eventos. Se usan los del envoltorio de TI, y al terminar hay
+  que escribir `EOIR`, o no llega ninguna interrupción más. [D]
+- Con el modo dispositivo forzado, desenchufar el cable se ve como una suspensión. [D][I]
 
-**Plan para audio USB** (sin implementar): dispositivo UAC1 en la CPU y audio
-hacia y desde el DSP por el Host DMA Port, no por SPI1.
+### 6.1 Capas de Freetribe
 
-El reloj de audio del DSP (24,576 MHz) y el USB son independientes. Hace falta
-un endpoint asíncrono con realimentación, o el audio va a tener cortes cada
-tanto.
+| Capa | Qué hace |
+| --- | --- |
+| `per_usb` | PHY, registros, FIFO y endpoints isócronos |
+| `dev_usb` | Lo común a cualquier dispositivo: identificarse, dirección, configuración |
+| `svc_usb_audio` | Placa de sonido |
+
+Un dispositivo nuevo sólo tiene que dar sus descriptores y cinco funciones
+(`t_usb_device`). Hay uno activo por vez, y no se aceptan todavía pedidos con datos de la
+computadora hacia el equipo por el endpoint de control.
+
+### 6.2 Audio USB
+
+`svc_usb_audio_start(USB_AUDIO_LATENCY_DEFAULT)` convierte al equipo en una placa de
+sonido USB Audio Class 1, sin drivers: 2 entradas y 2 salidas de **24 bits a 48 kHz**.
+Ninguna aplicación lo enciende sola.
+
+```
+computadora ⇄ FIFO ⇄ interrupción (1 ms) ⇄ anillo ⇄ tarea ⇄ svc_audio_link ⇄ DSP
+```
+
+- **Manda el reloj del códec.** El endpoint es asíncrono: cada 8 ms se le dice a la
+  computadora cuántos cuadros por milisegundo hacen falta (formato 10.14) según lo que hay
+  acumulado, y hacia la computadora salen paquetes de 47 a 49 cuadros. Nada se remuestrea.
+- **Velocidad completa (12 Mbit/s) y no alta.** El audio ocupa 2,3 Mbit/s por sentido. En
+  alta velocidad el aviso de trama llega 8 veces por milisegundo.
+- **FIFO doble** e `ISOUPDATE`: la interrupción puede llegar casi 1 ms tarde.
+- **Sin DMA**: el manual dice que no conviene en endpoints isócronos. Son unas 150
+  lecturas o escrituras de 32 bits por milisegundo.
+- **Latencia** elegible de 128 a 384 cuadros (2,7 a 8 ms), 256 por defecto. Con menos de
+  256 el kernel tiene que correr cada 1 ms: conviene usar tareas.
+- Si algo se atrasa se cuenta un corte, se descarta lo viejo y la latencia vuelve a la
+  pedida. Lo mismo si la computadora ignora la realimentación.
+- Si un archivo está usando un sentido, el USB espera y lo toma cuando queda libre.
+
+| Endpoint | Uso | Paquete | FIFO |
+| --- | --- | --- | --- |
+| EP0 | Control | 64 | 64 |
+| EP1 OUT | Audio hacia el equipo | 294 | 2 × 512 |
+| EP1 IN | Realimentación | 3 | 8 |
+| EP2 IN | Audio hacia la computadora | 294 | 2 × 512 |
+
+Medido en el emulador, con los dos sentidos a la vez: ningún cuadro perdido ni repetido con
+2500 ppm de diferencia entre relojes, y 5,5 millones de instrucciones por segundo
+(release), el **1,9 %** de 300 millones. Los tiempos de bus no están incluidos.
+
+**Identificador**: `0x1C1C:0x0010`, el mismo que usaban las pruebas anteriores de audio
+USB, con versión 2.00. No está asignado al proyecto. Antes de publicar hay que pedir uno,
+por ejemplo en pid.codes.
 
 ## 7. Carga del firmware
 
@@ -552,6 +621,8 @@ de `FreeRTOSConfig.h`.
 | La pila de interrupciones tenía 256 bytes | `init.S` | El driver de la SD usa 200. Ahora 1 KB |
 | Nadie llamaba a los constructores de objetos globales de C++ | `startup.c`, `cpu.lds` | Un objeto global quedaba sin iniciar |
 | La flash y el DSP podían usar SPI1 a la vez | `dev_dsp.c` | Ahora hay turnos: `dev_dsp_spi_acquire` y `release` |
+| `delay_us` avisaba recién en la llamada siguiente a la que veía vencido el plazo | `svc_delay.c` | Lo que se mira una vez por milisegundo llegaba 1 ms tarde |
+| Una espera del Host DMA podía vencer si otra tarea ocupaba la CPU | `dev_dsp_host.c` | Ahora mira una vez más antes de abandonar |
 
 **Refresco de la SDRAM.** Con 32 MB, 4 bancos y 9 bits de columna hay 8192 filas,
 no las 4096 con las que sale el valor de Korg. Con `0x7D6` se recorren todas en
@@ -576,7 +647,10 @@ para 8192. Refrescar de más nunca daña los datos y cuesta menos del 1 % del bu
 6. Frecuencia de EMIFA que deja el cargador.
 7. Flash: leer el identificador (`flash_id`) antes de probar cualquier escritura.
 8. Costo real, en ciclos, de un cambio de tarea y del tick.
-9. Si hacen falta los 2 s de espera al arrancar (`svc_system.c`), casi todo el
+9. Audio USB: que lo reconozcan Linux, Windows y macOS, una hora sin cortes
+   (`svc_usb_audio_status`), que al enviar un paquete con FIFO doble `TXPKTRDY` se libere
+   enseguida, y desenchufar mientras suena.
+10. Si hacen falta los 2 s de espera al arrancar (`svc_system.c`), casi todo el
    tiempo de inicio.
 
 ## 11. Manuales
