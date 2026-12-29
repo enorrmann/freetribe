@@ -39,6 +39,9 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "freetribe.h"
 
+#include <stdlib.h>
+
+#include "ft_error.h"
 #include "gui_task.h"
 
 #include "test_button.h"
@@ -53,6 +56,8 @@ under the terms of the GNU Affero General Public License as published by
 
 typedef enum {
     STATE_INIT,
+    STATE_INFO,
+    STATE_MALLOC,
     STATE_PRINT,
     STATE_DISPLAY,
     STATE_BUTTON,
@@ -69,13 +74,18 @@ static bool g_test_confirmed;
 
 /*----- Extern variable definitions ----------------------------------*/
 
+extern uint8_t *_heap_start;
+extern uint8_t *_heap_end;
+
 /*----- Static function prototypes -----------------------------------*/
 
 static t_status _init(void);
+static t_status _print_info(void);
 
 static void _button_callback(uint8_t button, bool state);
 
 static t_status _test_print(void);
+static t_status _test_malloc(void);
 static t_status _test_shutdown(void);
 
 /*----- Extern function implementations ------------------------------*/
@@ -89,9 +99,21 @@ void test_task(void) {
     // Initialise template task.
     case STATE_INIT:
         if (error_check(_init()) == SUCCESS) {
-            state = STATE_PRINT;
+            state = STATE_INFO;
         }
         // Remain in INIT state until initialisation successful.
+        break;
+
+    case STATE_INFO:
+        if (_print_info() == SUCCESS) {
+            state = STATE_MALLOC;
+        }
+        break;
+
+    case STATE_MALLOC:
+        if (_test_malloc() == SUCCESS) {
+            state = STATE_PRINT;
+        }
         break;
 
     case STATE_PRINT:
@@ -159,7 +181,17 @@ static t_status _init(void) {
 
     ft_register_panel_callback(BUTTON_EVENT, _button_callback);
 
-    ft_printf("Freetribe Test");
+    ft_printf("Freetribe Test\n");
+
+    result = SUCCESS;
+    return result;
+}
+
+static t_status _print_info(void) {
+
+    t_status result = ERROR;
+
+    // Print some stuff...
 
     result = SUCCESS;
     return result;
@@ -187,18 +219,45 @@ static void _button_callback(uint8_t button, bool state) {
 
 static t_status _test_print(void) {
 
-    ft_printf("Print test passed.");
+    ft_printf("Test print...");
+    ft_printf("Print test PASSED.\n");
 
     // Assume success to move on to next test.
     return SUCCESS;
 }
 
+static t_status _test_malloc(void) {
+
+    t_status result = ERROR;
+
+    uint32_t *address = NULL;
+    uint32_t length = 0x100;
+
+    ft_printf("Test memory allocation:");
+
+    if ((address = malloc(length))) {
+
+        ft_printf("- Heap start at %#10x", &_heap_start);
+        ft_printf("- Heap end at %#10x", &_heap_end);
+        ft_printf("- Heap size = %i bytes", &_heap_end - &_heap_start);
+
+        ft_printf("- Allocated %i bytes at %#10x", length, address);
+        ft_printf("Memory allocation test PASSED.\n");
+        result = SUCCESS;
+
+    } else {
+        ft_printf("Memory allocation test FAILED.\n");
+    }
+
+    return result;
+}
+
 static t_status _test_shutdown(void) {
 
-    ft_printf("Test complete.");
-    ft_printf("Press [Exit] to power off.");
+    ft_printf("Test shutdown:");
+    ft_printf("> Press [Exit] to power off...");
 
-    return ERROR;
+    return SUCCESS;
 }
 
 /*----- End of file --------------------------------------------------*/

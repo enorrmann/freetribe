@@ -55,6 +55,8 @@ under the terms of the GNU Affero General Public License as published by
 
 /*----- Macros -------------------------------------------------------*/
 
+#define STACK_BUFFER 65536 // Reserved stack space in bytes.
+
 /*----- Typedefs -----------------------------------------------------*/
 
 /*----- Static variable definitions ----------------------------------*/
@@ -65,29 +67,30 @@ under the terms of the GNU Affero General Public License as published by
 
 /*----- Extern function implementations ------------------------------*/
 
-void *_sbrk(int incr) {
+/// TODO: This doesn't really fit what we have in cpu.lds.
+//
+// https://www.embecosm.com/appnotes/ean9/ean9-howto-newlib-1.0.html
+void *_sbrk(int nbytes) {
 
-    // Defined by the linker.
-    extern uint8_t _heap_end;
+    // Symbol defined by linker map.
+    extern int end;        // Start of free memory (as symbol).
+    extern int _stack_low; // End of free memory.
 
-    static uint8_t *heap_end;
+    static void *stack_low =
+        (void *)&_stack_low; // Lowest address of stack section.
 
-    uint8_t *prev_heap_end;
+    // The statically held previous end of the heap, with its initialization.
+    static void *heap_ptr = (void *)&end; // Previous end.
 
-    if (heap_end == 0) {
-        heap_end = &_heap_end;
+    if ((stack_low - (heap_ptr + nbytes)) > STACK_BUFFER) {
+        void *base = heap_ptr;
+        heap_ptr += nbytes;
+
+        return base;
+    } else {
+        errno = ENOMEM;
+        return (void *)-1;
     }
-    prev_heap_end = heap_end;
-
-    /// TODO: Check for collision.
-    //
-    // if (heap_end + incr > stack_ptr) {
-    //     // write(1, "Heap and stack collision\n", 25);
-    //     // abort();
-    // }
-
-    heap_end += incr;
-    return (void *)prev_heap_end;
 }
 
 int _write(int file, char *buffer, int length) {
