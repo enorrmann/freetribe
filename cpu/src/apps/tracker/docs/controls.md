@@ -18,6 +18,8 @@ behaviour.
 |---------|--------|
 | BACK | Move the cursor up one row. |
 | FORWARD | Move the cursor down one row. |
+| SHIFT + BACK | Page up (4 rows). |
+| SHIFT + FORWARD | Page down (4 rows). |
 | LEFT | Move the cursor to the previous column. |
 | RIGHT | Move the cursor to the next column. |
 | SHIFT + LEFT | Previous channel. |
@@ -30,6 +32,7 @@ channels.
 
 The 16 trigger pads enter notes as a chromatic run of 16 semitones starting at
 the root of the current octave (pad 0 = root, pad 12 = root an octave up).
+When the sequencer is stopped, releasing a pad releases the audition note.
 
 | Control | Action |
 |---------|--------|
@@ -64,7 +67,7 @@ note-off on the following row.
 
 | Control | Action |
 |---------|--------|
-| PATTERN SET | Next pattern. |
+| PATTERN SET | Next pattern (updates playback order). |
 | SHIFT + PATTERN SET | Previous pattern. |
 | BAR 1–4 | Select pattern 0–3 directly. |
 | SHIFT + BAR 1–4 | Set the edit step to 1–4. |
@@ -73,19 +76,20 @@ note-off on the following row.
 
 | Encoder | Action |
 |---------|--------|
-| MAIN / OSC | Adjust the value under the cursor. |
-| SHIFT + MAIN / OSC | Move by rows. |
-| CUTOFF | Change the octave. |
-| MOD | Change the edit step. |
+| MAIN | Adjust the primary field under the cursor (`note`, `instrument`, `volume`, `effect command`). Dialing below 0 for instrument/volume restores inherit `..`. |
+| SHIFT + MAIN | Move cursor by rows. |
+| OSC | Adjust secondary parameter (`fxx_data` on FX column, `gate` length on Note/Ins/Vol). |
+| SHIFT + OSC | Move cursor by pages (4 rows). |
+| CUTOFF | Change the octave (0–9). |
+| MOD | Change the edit step (0–4). |
+| SHIFT + MOD | Cycle song storage slot (0–3). |
 | IFX | Change the BPM (±5 per click). |
 
 ## Storage
 
 | Control | Action |
 |---------|--------|
-| MENU | Save the song to the current slot. |
-| SHIFT + MENU | Load the song from the current slot. |
+| TRIGGER / SEQUENCER | Cycle storage slot 0–3 (SHIFT: previous slot). |
+| MENU | Save the song to the active slot. |
+| SHIFT + MENU | Load the song from the active slot. |
 | EXIT | Shut down the application. |
-
-The slot number is fixed at 0 in the current build; the storage API already
-accepts a slot index so a slot selector can be added without touching storage.

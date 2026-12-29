@@ -68,14 +68,20 @@ extern "C" {
 void led_view_update_transport(bool playing, bool recording);
 
 /**
- * @brief   Light the bar LED that corresponds to the playing row.
+ * @brief   Light the bar LED (0..3) corresponding to the playing bar (row / 16).
  */
-void led_view_update_playhead(uint8_t order_index);
+void led_view_update_playhead(uint8_t row);
 
 /**
- * @brief   Light a pad LED per channel that has data in the pattern.
+ * @brief   Turn off all bar playhead LEDs.
  */
-void led_view_update_channels(const t_song *song, uint8_t pattern);
+void led_view_clear_playhead(void);
+
+/**
+ * @brief   Light pad LEDs: RED for active channels, BLUE for focused channel.
+ */
+void led_view_update_channels(const t_song *song, uint8_t pattern,
+                              uint8_t current_channel);
 
 /**
  * @brief   Show the edit-step using the bar LEDs.

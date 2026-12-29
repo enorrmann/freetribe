@@ -90,8 +90,8 @@ void editor_enter_note(t_editor *editor, uint8_t semitone) {
 
     _snapshot(editor);
 
-    // Combine the entered semitone with the current octave.
-    note = (uint8_t)((cur->octave * 12) + semitone);
+    // Combine the entered semitone with the current octave (octave 4 -> note 60).
+    note = (uint8_t)(((cur->octave + 1) * 12) + semitone);
 
     if (note > NOTE_MAX) {
         note = NOTE_MAX;
@@ -195,15 +195,14 @@ void editor_adjust(t_editor *editor, int8_t delta) {
         if (cell->note == NOTE_NONE || cell->note == NOTE_OFF ||
             cell->note == NOTE_CUT) {
             // Start from the current octave on the first adjustment.
-            note = (int16_t)cur->octave * 12;
+            note = (int16_t)(cur->octave + 1) * 12;
         } else {
             note = (int16_t)cell->note;
         }
 
         note += delta;
 
-        // Keep at least note 1: note 0 would be NOTE_NONE, i.e. an empty
-        // cell, which is not what "decrement" should produce.
+        // Keep at least note 1: note 0 would be NOTE_NONE.
         if (note < 1) {
             note = 1;
         } else if (note > NOTE_MAX) {
@@ -216,45 +215,88 @@ void editor_adjust(t_editor *editor, int8_t delta) {
     }
 
     case COL_INS: {
-        int16_t ins = (cell->instrument == 0xff) ? 0 : cell->instrument;
+        int16_t ins;
 
-        ins += delta;
-
-        if (ins < 0) {
-            ins = 0;
-        } else if (ins > 0x7f) {
-            ins = 0x7f;
+        if (cell->instrument == 0xff) {
+            ins = (delta > 0) ? 0 : 0x7f;
+        } else {
+            ins = (int16_t)cell->instrument + delta;
+            if (ins < 0 || ins > 0x7f) {
+                ins = 0xff; // Return to inherit (..)
+            }
         }
 
         cell->instrument = (uint8_t)ins;
-        state->instrument = cell->instrument;
+        if (ins != 0xff) {
+            state->instrument = cell->instrument;
+        }
         break;
     }
 
     case COL_VOL: {
-        int16_t vol = (cell->velocity == 0xff) ? state->volume : cell->velocity;
+        int16_t vol;
 
-        vol += delta;
-
-        if (vol < 0) {
-            vol = 0;
-        } else if (vol > 0x7f) {
-            vol = 0x7f;
+        if (cell->velocity == 0xff) {
+            vol = (delta > 0) ? (int16_t)state->volume : 0x7f;
+        } else {
+            vol = (int16_t)cell->velocity + delta;
+            if (vol < 0 || vol > 0x7f) {
+                vol = 0xff; // Return to inherit (..)
+            }
         }
 
         cell->velocity = (uint8_t)vol;
-        state->volume = cell->velocity;
+        if (vol != 0xff) {
+            state->volume = cell->velocity;
+        }
         break;
     }
 
     case COL_FX: {
-        uint8_t fx = (uint8_t)((int16_t)cell->fxx + delta);
-        cell->fxx = fx;
+        int16_t fx = (int16_t)cell->fxx + delta;
+        if (fx < 0) {
+            fx = 0xff;
+        } else if (fx > 0xff) {
+            fx = 0;
+        }
+        cell->fxx = (uint8_t)fx;
         break;
     }
 
     default:
         break;
+    }
+}
+
+void editor_adjust_secondary(t_editor *editor, int8_t delta) {
+
+    t_cursor *cur = editor->cursor;
+    t_cell *cell = _current_cell(editor);
+
+    if (cell == NULL) {
+        return;
+    }
+
+    _snapshot(editor);
+
+    if (cur->column == COL_FX) {
+        int16_t data = (int16_t)cell->fxx_data + delta;
+        if (data < 0) {
+            data = 0xff;
+        } else if (data > 0xff) {
+            data = 0;
+        }
+        cell->fxx_data = (uint8_t)data;
+    } else {
+        // Adjust gate (fraction / row countdown, 0xff = legato)
+        int16_t gate = (int16_t)cell->gate + delta;
+        if (gate < 1) {
+            gate = 0xff;
+        } else if (gate > 0xff) {
+            gate = 1;
+        }
+        cell->gate = (uint8_t)gate;
+        editor->song->channel[cur->channel].gate = cell->gate;
     }
 }
 
@@ -267,10 +309,7 @@ void editor_clear_cell(t_editor *editor) {
     }
 
     _snapshot(editor);
-    memset(cell, 0, sizeof(t_cell));
-    cell->instrument = 0xff;
-    cell->velocity = 0xff;
-    cell->gate = 0xff;
+    cell_clear(cell);
 }
 
 void editor_clear_channel(t_editor *editor) {
@@ -283,10 +322,7 @@ void editor_clear_channel(t_editor *editor) {
     for (row = 0; row < editor->song->rows; row++) {
         t_cell *cell =
             song_cell(editor->song, cur->pattern, cur->channel, row);
-        memset(cell, 0, sizeof(t_cell));
-        cell->instrument = 0xff;
-        cell->velocity = 0xff;
-        cell->gate = 0xff;
+        cell_clear(cell);
     }
 }
 
@@ -427,10 +463,7 @@ static bool _note_is_pitch(uint8_t note) {
 
 static void _row_clear(t_pattern *pattern, uint8_t channel, uint8_t row) {
 
-    memset(&pattern->cell[channel][row], 0, sizeof(t_cell));
-    pattern->cell[channel][row].instrument = 0xff;
-    pattern->cell[channel][row].velocity = 0xff;
-    pattern->cell[channel][row].gate = 0xff;
+    cell_clear(&pattern->cell[channel][row]);
 }
 
 static void _shift_rows_down(t_pattern *pattern, uint8_t channel, uint8_t row,

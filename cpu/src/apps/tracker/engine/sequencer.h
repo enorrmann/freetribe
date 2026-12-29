@@ -116,6 +116,7 @@ void sequencer_tick(t_sequencer *seq, uint32_t ms);
 
 void sequencer_play(t_sequencer *seq);
 void sequencer_stop(t_sequencer *seq);
+void sequencer_pause(t_sequencer *seq);
 void sequencer_toggle_play(t_sequencer *seq);
 
 /**

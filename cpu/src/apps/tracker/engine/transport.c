@@ -88,7 +88,8 @@ void transport_play(t_transport *transport, uint8_t rows) {
 
     transport->rows = rows ? rows : 1;
     transport->state = TRANSPORT_PLAYING;
-    transport->tick_accum = 0;
+    // Set accumulator so the first row plays immediately on start.
+    transport->tick_accum = transport->tick_period;
 }
 
 void transport_stop(t_transport *transport) {
@@ -105,7 +106,7 @@ void transport_pause(t_transport *transport) {
         transport->state = TRANSPORT_PAUSED;
     } else {
         transport->state = TRANSPORT_PLAYING;
-        transport->tick_accum = 0;
+        transport->tick_accum = transport->tick_period;
     }
 }
 

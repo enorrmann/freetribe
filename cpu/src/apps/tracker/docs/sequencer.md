@@ -99,13 +99,15 @@ SEQ_EVENT_ROW(row N) → note events for row N → router sends MIDI
 transport_next_row() advances to N+1
 ```
 
-## Adding an effect
+## Implemented Effects
 
-Effects are decoded in `_process_channel()` in `sequencer.c`. To implement one:
+Effects are decoded in `_process_channel()` in `sequencer.c` and execute on every row, with or without a new note pitch:
 
-1. read `cell->fxx` / `cell->fxx_data`,
-2. add a case that emits the appropriate events or calls into the router,
-3. keep any effect state in `t_channel_state` or a small effect table.
+| Command (`fxx`) | Name | Parameter (`fxx_data`) | Behavior |
+|-----------------|------|------------------------|----------|
+| `0x0F` | Set BPM | `20`..`0xFF` (clamped 20..400) | Sets song tempo and transport period immediately. |
+| `0x0C` | Set Volume | `0x00`..`0x7F` (0..127) | Overrides channel velocity/volume state. |
+| `0x0B` | Send MIDI CC | `0x00`..`0x7F` (CC Index) | Emits standard MIDI CC on the channel using the cell or channel volume. |
+| `0x0D` | Cut Note | ignored | Cuts the currently sounding note on the channel immediately. |
 
-No other module needs to change: the cell already stores and displays the FX
-bytes, and the router already exposes note on/off/cut.
+Additional effects can be added directly to the switch statement in `_process_channel()`.

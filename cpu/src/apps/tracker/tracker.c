@@ -115,6 +115,7 @@ static void _render_view(void);
 static void _set_message(const char *text);
 static void _select_pattern(uint8_t pattern);
 static void _cycle_pattern(int8_t delta);
+static void _cycle_slot(int8_t delta);
 static void _change_octave(int8_t delta);
 static void _change_step(int8_t delta);
 static void _change_bpm(int16_t delta);
@@ -152,6 +153,7 @@ t_status app_init(void) {
     g_tracker.record = true;
     g_tracker.needs_redraw = true;
     g_tracker.last_play_row = 0xff;
+    g_tracker.song.order[0] = g_tracker.cursor.pattern;
 
     ft_register_panel_callback(BUTTON_EVENT, _button_callback);
     ft_register_panel_callback(ENCODER_EVENT, _encoder_callback);
@@ -163,7 +165,8 @@ t_status app_init(void) {
 
     led_view_update_transport(false, false);
     led_view_show_step(g_tracker.cursor.step);
-    led_view_update_channels(&g_tracker.song, g_tracker.cursor.pattern);
+    led_view_update_channels(&g_tracker.song, g_tracker.cursor.pattern,
+                             g_tracker.cursor.channel);
 
     _set_message("TRACKER READY");
     _draw();
@@ -216,12 +219,13 @@ static void _seq_event(const t_seq_event *event) {
         if (event->row != g_tracker.last_play_row) {
             g_tracker.last_play_row = event->row;
             g_tracker.needs_redraw = true;
-            led_view_update_playhead(event->order_index);
+            led_view_update_playhead(event->row);
         }
         break;
 
     case SEQ_EVENT_STOP:
         g_tracker.needs_redraw = true;
+        led_view_clear_playhead();
         break;
 
     case SEQ_EVENT_NOTE_ON:
@@ -283,6 +287,11 @@ static void _button_callback(uint8_t index, bool state) {
 
     case BUTTON_PATTERN_SET:
         _cycle_pattern(g_tracker.shift ? -1 : 1);
+        break;
+
+    case BUTTON_TRIGGER:
+    case BUTTON_SEQUENCER:
+        _cycle_slot(g_tracker.shift ? -1 : 1);
         break;
 
     case BUTTON_MENU:
@@ -354,15 +363,25 @@ static void _button_callback(uint8_t index, bool state) {
 
 static void _encoder_callback(uint8_t index, int8_t value) {
 
-    // Detail encoder adjusts the field under the cursor.
-    if (index == ENCODER_MAIN || index == ENCODER_OSC) {
-
+    if (index == ENCODER_MAIN) {
         if (g_tracker.shift) {
             // Coarse move by rows.
             cursor_move_row(&g_tracker.cursor, value, g_tracker.song.rows);
             cursor_clamp_scroll(&g_tracker.cursor, g_tracker.song.rows);
         } else {
             editor_adjust(&g_tracker.editor, value);
+        }
+        g_tracker.needs_redraw = true;
+        return;
+    }
+
+    if (index == ENCODER_OSC) {
+        if (g_tracker.shift) {
+            // Shift + OSC: move by pages (4 rows).
+            cursor_move_page(&g_tracker.cursor, value, g_tracker.song.rows);
+            cursor_clamp_scroll(&g_tracker.cursor, g_tracker.song.rows);
+        } else {
+            editor_adjust_secondary(&g_tracker.editor, value);
         }
         g_tracker.needs_redraw = true;
         return;
@@ -375,7 +394,11 @@ static void _encoder_callback(uint8_t index, int8_t value) {
         break;
 
     case ENCODER_MOD:
-        _change_step(value);
+        if (g_tracker.shift) {
+            _cycle_slot(value);
+        } else {
+            _change_step(value);
+        }
         break;
 
     case ENCODER_IFX:
@@ -391,7 +414,15 @@ static void _trigger_callback(uint8_t pad, uint8_t vel, bool state) {
 
     (void)vel;
 
-    if (!state || pad >= 16) {
+    if (pad >= 16) {
+        return;
+    }
+
+    if (!state) {
+        // Pad released: if not playing and not shifted, stop the audition note.
+        if (!g_tracker.shift && !sequencer_is_playing(&g_tracker.sequencer)) {
+            router_note_off(&g_tracker.sequencer.router, g_tracker.cursor.channel);
+        }
         return;
     }
 
@@ -411,9 +442,13 @@ static void _handle_transport(uint8_t button) {
     switch (button) {
 
     case BUTTON_PLAY_PAUSE:
+        g_tracker.song.order[0] = g_tracker.cursor.pattern;
         sequencer_toggle_play(&g_tracker.sequencer);
         led_view_update_transport(sequencer_is_playing(&g_tracker.sequencer),
                                   g_tracker.record);
+        if (!sequencer_is_playing(&g_tracker.sequencer)) {
+            led_view_clear_playhead();
+        }
         break;
 
     case BUTTON_STOP:
@@ -421,6 +456,7 @@ static void _handle_transport(uint8_t button) {
         g_tracker.cursor.row = 0;
         cursor_clamp_scroll(&g_tracker.cursor, g_tracker.song.rows);
         led_view_update_transport(false, g_tracker.record);
+        led_view_clear_playhead();
         break;
 
     case BUTTON_RECORD:
@@ -440,11 +476,19 @@ static void _handle_navigation(uint8_t button) {
     switch (button) {
 
     case BUTTON_BACK:
-        cursor_move_row(&g_tracker.cursor, -1, g_tracker.song.rows);
+        if (g_tracker.shift) {
+            cursor_move_page(&g_tracker.cursor, -1, g_tracker.song.rows);
+        } else {
+            cursor_move_row(&g_tracker.cursor, -1, g_tracker.song.rows);
+        }
         break;
 
     case BUTTON_FORWARD:
-        cursor_move_row(&g_tracker.cursor, 1, g_tracker.song.rows);
+        if (g_tracker.shift) {
+            cursor_move_page(&g_tracker.cursor, 1, g_tracker.song.rows);
+        } else {
+            cursor_move_row(&g_tracker.cursor, 1, g_tracker.song.rows);
+        }
         break;
 
     case BUTTON_LEFT:
@@ -505,7 +549,9 @@ static void _select_pattern(uint8_t pattern) {
     g_tracker.cursor.pattern = pattern % TRACKER_PATTERNS;
     g_tracker.cursor.row = 0;
     g_tracker.cursor.row_scroll = 0;
-    led_view_update_channels(&g_tracker.song, g_tracker.cursor.pattern);
+    g_tracker.song.order[0] = g_tracker.cursor.pattern;
+    led_view_update_channels(&g_tracker.song, g_tracker.cursor.pattern,
+                             g_tracker.cursor.channel);
     _set_message("PATTERN");
 }
 
@@ -519,6 +565,21 @@ static void _cycle_pattern(int8_t delta) {
     }
 
     _select_pattern((uint8_t)(pattern % TRACKER_PATTERNS));
+}
+
+static void _cycle_slot(int8_t delta) {
+
+    int16_t slot = (int16_t)g_tracker.slot + delta;
+
+    while (slot < 0) {
+        slot += STORAGE_SLOTS;
+    }
+
+    g_tracker.slot = (uint8_t)(slot % STORAGE_SLOTS);
+
+    char buf[16];
+    snprintf(buf, sizeof(buf), "SLOT %u", (unsigned)g_tracker.slot);
+    _set_message(buf);
 }
 
 static void _change_octave(int8_t delta) {
@@ -597,10 +658,12 @@ static void _load_slot(void) {
         g_tracker.cursor.pattern = 0;
         g_tracker.cursor.row = 0;
         g_tracker.cursor.row_scroll = 0;
+        g_tracker.song.order[0] = g_tracker.cursor.pattern;
         cursor_clamp_scroll(&g_tracker.cursor, g_tracker.song.rows);
         transport_set_bpm(&g_tracker.sequencer.transport, g_tracker.song.bpm);
         undo_clear(&g_tracker.undo);
-        led_view_update_channels(&g_tracker.song, g_tracker.cursor.pattern);
+        led_view_update_channels(&g_tracker.song, g_tracker.cursor.pattern,
+                                 g_tracker.cursor.channel);
     }
 
     char buf[24];
@@ -623,6 +686,8 @@ static void _trigger_note(uint8_t pad) {
         // cursor has already advanced past it).
         editor_enter_note(&g_tracker.editor, semitone);
         sequencer_preview(&g_tracker.sequencer, pattern, channel, row);
+        led_view_update_channels(&g_tracker.song, g_tracker.cursor.pattern,
+                                 g_tracker.cursor.channel);
         return;
     }
 
@@ -631,7 +696,7 @@ static void _trigger_note(uint8_t pad) {
         t_cell *cell = song_cell(&g_tracker.song, pattern, channel, row);
         t_cell saved = *cell;
 
-        cell->note = (uint8_t)(g_tracker.cursor.octave * 12 + semitone);
+        cell->note = (uint8_t)(((g_tracker.cursor.octave + 1) * 12) + semitone);
         cell->velocity = 100;
         cell->gate = 0xff;
         sequencer_preview(&g_tracker.sequencer, pattern, channel, row);
@@ -669,6 +734,8 @@ static void _draw(void) {
 
     _render_view();
     tracker_view_render(&g_tracker.view);
+    led_view_update_channels(&g_tracker.song, g_tracker.cursor.pattern,
+                             g_tracker.cursor.channel);
     g_tracker.needs_redraw = false;
 }
 

@@ -226,17 +226,34 @@ static void _draw_channel_row(const t_view_state *view, uint8_t row, uint8_t y,
         snprintf(vol, sizeof(vol), "%02X", cell->velocity);
     }
 
+    bool show_fx = (cur->channel == channel) && (cur->row == row) &&
+                    (cur->column == COL_FX);
+    char fx[3];
+
+    if (show_fx) {
+        if (cell->fxx == 0) {
+            snprintf(fx, sizeof(fx), "..");
+        } else {
+            snprintf(fx, sizeof(fx), "%02X", cell->fxx);
+        }
+    }
+
     if (playing_row) {
         gui_print(x + TH_NOTE_OFF, y, note);
         gui_print(x + TH_INS_OFF, y, ins);
-        gui_print(x + TH_VOL_OFF, y, vol);
+        gui_print(x + (show_fx ? TH_FX_OFF : TH_VOL_OFF), y,
+                  show_fx ? fx : vol);
         gui_set_inverted(false);
         return;
     }
 
     _draw_field(view, x + TH_NOTE_OFF, y, channel, row, COL_NOTE, note);
     _draw_field(view, x + TH_INS_OFF, y, channel, row, COL_INS, ins);
-    _draw_field(view, x + TH_VOL_OFF, y, channel, row, COL_VOL, vol);
+    if (show_fx) {
+        _draw_field(view, x + TH_FX_OFF, y, channel, row, COL_FX, fx);
+    } else {
+        _draw_field(view, x + TH_VOL_OFF, y, channel, row, COL_VOL, vol);
+    }
 }
 
 /*----- End of file --------------------------------------------------*/

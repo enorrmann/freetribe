@@ -108,6 +108,11 @@ void editor_enter_note_cut(t_editor *editor);
 void editor_adjust(t_editor *editor, int8_t delta);
 
 /**
+ * @brief   Adjust secondary parameter (FX data on FX column, Gate otherwise).
+ */
+void editor_adjust_secondary(t_editor *editor, int8_t delta);
+
+/**
  * @brief   Clear the current cell.
  */
 void editor_clear_cell(t_editor *editor);

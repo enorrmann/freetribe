@@ -38,6 +38,8 @@ under the terms of the GNU Affero General Public License as published by
 
 #include <string.h>
 
+#include "freetribe.h"
+
 #include "sequencer.h"
 
 /*----- Macros -------------------------------------------------------*/
@@ -109,10 +111,22 @@ void sequencer_stop(t_sequencer *seq) {
     _emit(seq, SEQ_EVENT_STOP, 0, 0);
 }
 
+void sequencer_pause(t_sequencer *seq) {
+
+    seq->playing = false;
+    router_all_notes_off(&seq->router);
+    transport_pause(&seq->transport);
+
+    _emit(seq, SEQ_EVENT_STOP, 0, 0);
+}
+
 void sequencer_toggle_play(t_sequencer *seq) {
 
-    if (seq->playing) {
-        sequencer_stop(seq);
+    if (seq->transport.state == TRANSPORT_PLAYING) {
+        sequencer_pause(seq);
+    } else if (seq->transport.state == TRANSPORT_PAUSED) {
+        seq->playing = true;
+        transport_pause(&seq->transport);
     } else {
         sequencer_play(seq);
     }
@@ -197,15 +211,57 @@ static void _process_channel(t_sequencer *seq, uint8_t channel,
 
     t_channel_state *state = &seq->song->channel[channel];
 
+    // Explicit Note-Off
     if (cell->note == NOTE_OFF) {
         router_note_off(&seq->router, channel);
         _emit(seq, SEQ_EVENT_NOTE_OFF, channel, 0);
         return;
     }
 
+    // Explicit Note-Cut
     if (cell->note == NOTE_CUT) {
         router_note_cut(&seq->router, channel);
         _emit(seq, SEQ_EVENT_NOTE_CUT, channel, 0);
+        return;
+    }
+
+    // Process effects (apply whether a note is present or not)
+    if (cell->fxx != FX_NONE) {
+        switch (cell->fxx) {
+        case 0x0F: // Set Tempo / BPM
+            if (cell->fxx_data >= 20) {
+                seq->song->bpm = cell->fxx_data;
+                transport_set_bpm(&seq->transport, cell->fxx_data);
+            }
+            break;
+
+        case 0x0C: // Set Volume / Velocity
+            state->volume = (cell->fxx_data > 127) ? 127 : cell->fxx_data;
+            break;
+
+        case 0x0B: // Send MIDI CC: parameter byte is CC index
+            ft_send_cc((char)channel, (char)cell->fxx_data,
+                       (char)(cell->velocity != 0xff ? cell->velocity : state->volume));
+            break;
+
+        case 0x0D: // Effect cut
+            router_note_cut(&seq->router, channel);
+            _emit(seq, SEQ_EVENT_NOTE_CUT, channel, 0);
+            break;
+
+        default:
+            break;
+        }
+    }
+
+    // Standalone volume/instrument updates on empty note steps
+    if (cell->note == NOTE_NONE) {
+        if (cell->velocity != 0xff && cell->velocity != 0) {
+            state->volume = cell->velocity;
+        }
+        if (cell->instrument != 0xff) {
+            state->instrument = cell->instrument;
+        }
         return;
     }
 

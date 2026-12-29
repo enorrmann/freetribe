@@ -46,10 +46,19 @@ under the terms of the GNU Affero General Public License as published by
 static const t_led_index BAR_LEDS[4] = {LED_BAR_0_RED, LED_BAR_1_RED,
                                         LED_BAR_2_RED, LED_BAR_3_RED};
 
-// The first eight pad LEDs (red) map to channels 0..7.
-static const t_led_index PAD_LEDS[8] = {
+// Pad LEDs (red channel) for all 16 channels.
+static const t_led_index PAD_LEDS_RED[16] = {
     LED_PAD_0_RED, LED_PAD_1_RED, LED_PAD_2_RED, LED_PAD_3_RED,
-    LED_PAD_4_RED, LED_PAD_5_RED, LED_PAD_6_RED, LED_PAD_7_RED};
+    LED_PAD_4_RED, LED_PAD_5_RED, LED_PAD_6_RED, LED_PAD_7_RED,
+    LED_PAD_8_RED, LED_PAD_9_RED, LED_PAD_10_RED, LED_PAD_11_RED,
+    LED_PAD_12_RED, LED_PAD_13_RED, LED_PAD_14_RED, LED_PAD_15_RED};
+
+// Pad LEDs (blue channel) to show current focused channel.
+static const t_led_index PAD_LEDS_BLUE[16] = {
+    LED_PAD_0_BLUE, LED_PAD_1_BLUE, LED_PAD_2_BLUE, LED_PAD_3_BLUE,
+    LED_PAD_4_BLUE, LED_PAD_5_BLUE, LED_PAD_6_BLUE, LED_PAD_7_BLUE,
+    LED_PAD_8_BLUE, LED_PAD_9_BLUE, LED_PAD_10_BLUE, LED_PAD_11_BLUE,
+    LED_PAD_12_BLUE, LED_PAD_13_BLUE, LED_PAD_14_BLUE, LED_PAD_15_BLUE};
 
 // Bar LEDs (blue channel) used to show the edit step.
 static const t_led_index BAR_BLUE[4] = {LED_BAR_0_BLUE, LED_BAR_1_BLUE,
@@ -72,21 +81,32 @@ void led_view_update_transport(bool playing, bool recording) {
     ft_set_led(LED_REC, recording ? 0xff : 0x00);
 }
 
-void led_view_update_playhead(uint8_t order_index) {
+void led_view_update_playhead(uint8_t row) {
+
+    uint8_t bar = (row / 16) & 0x03;
+    uint8_t i;
+
+    for (i = 0; i < 4; i++) {
+        ft_set_led(BAR_LEDS[i], (i == bar) ? 0xff : 0x00);
+    }
+}
+
+void led_view_clear_playhead(void) {
 
     uint8_t i;
 
     for (i = 0; i < 4; i++) {
-        ft_set_led(BAR_LEDS[i], (i == (order_index & 0x03)) ? 0xff : 0x00);
+        ft_set_led(BAR_LEDS[i], 0x00);
     }
 }
 
-void led_view_update_channels(const t_song *song, uint8_t pattern) {
+void led_view_update_channels(const t_song *song, uint8_t pattern,
+                              uint8_t current_channel) {
 
     uint8_t ch;
     uint8_t row;
 
-    for (ch = 0; ch < 8; ch++) {
+    for (ch = 0; ch < TRACKER_CHANNELS; ch++) {
 
         bool active = false;
 
@@ -97,7 +117,8 @@ void led_view_update_channels(const t_song *song, uint8_t pattern) {
             }
         }
 
-        ft_set_led(PAD_LEDS[ch], active ? 0xff : 0x00);
+        ft_set_led(PAD_LEDS_RED[ch], active ? 0xff : 0x00);
+        ft_set_led(PAD_LEDS_BLUE[ch], (ch == current_channel) ? 0xff : 0x00);
     }
 }
 

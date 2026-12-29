@@ -114,13 +114,11 @@ void clipboard_copy(t_clipboard *clip, const t_song *song,
 void clipboard_cut(t_clipboard *clip, t_song *song, const t_selection *sel) {
 
     uint8_t ch, row;
-    t_cell empty = {0};
+    t_cell empty;
     t_selection src = *sel;
 
-    // Canonical empty cell: inherit sentinels, matching editor_clear_cell.
-    empty.instrument = 0xff;
-    empty.velocity = 0xff;
-    empty.gate = 0xff;
+    // Canonical empty cell: inherit sentinels.
+    cell_clear(&empty);
 
     selection_normalise(&src);
 

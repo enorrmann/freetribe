@@ -53,7 +53,14 @@ under the terms of the GNU Affero General Public License as published by
 /*----- Extern function implementations ------------------------------*/
 
 void pattern_clear(t_pattern *pattern) {
-    memset(pattern, 0, sizeof(t_pattern));
+    uint8_t ch;
+    uint8_t row;
+
+    for (ch = 0; ch < TRACKER_CHANNELS; ch++) {
+        for (row = 0; row < TRACKER_ROWS; row++) {
+            cell_clear(&pattern->cell[ch][row]);
+        }
+    }
 }
 
 void song_clear(t_song *song) {

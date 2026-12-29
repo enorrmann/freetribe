@@ -26,8 +26,9 @@ calls out what is deliberately left out.
 | Note-off / note-cut entry | Done | Written when a following empty row is needed. |
 | Instrument column | Done | `FF` = inherit the channel's last instrument. |
 | Velocity / volume column | Done | `FF` = inherit the channel's last volume. |
-| Effect command column | Done | Two hex bytes per cell (`fxx`, `fxx_data`); no effects are executed yet. |
-| Note editing | Done | The note value is edited as a whole note; the octave comes from the cursor's octave setting. |
+| Effect command column | Done | Two hex bytes per cell (`fxx`, `fxx_data`); BPM (0F), Volume (0C), CC (0B), Cut (0D) executed. |
+| Secondary parameter editing | Done | `OSC` encoder edits `fxx_data` on FX column, `gate` on Note/Ins/Vol columns. |
+| Note editing | Done | The note value is edited as a whole note; octave 4 aligns to C-4 (MIDI 60). |
 | Octave selection | Done | Encoder or shift + pads. |
 | Edit step | Done | Encoder, or shift + bar button (1–4). |
 | Insert / overwrite mode | Done | INSERT pushes rows down and writes a note-off below. |
@@ -36,11 +37,8 @@ calls out what is deliberately left out.
 | Copy / cut / paste | Done | Cell-based: WRITE copies the current cell, SHIFT+WRITE pastes at the cursor. The block-selection API (`t_selection`, `editor_copy` / `editor_cut` over a rectangle) is implemented and ready for a future block-selection binding. |
 | Row insert / delete | Done | STEP JUMP button. |
 | Clear cell / channel | Done | ERASE button. |
+| Page navigation | Done | SHIFT + BACK / FORWARD (or SHIFT + OSC) page by 4 rows. |
 | Column fill | Done | `editor_fill_column` (API; not bound to a panel control). |
-
-The editor also exposes `editor_cut` (cut a selected block to the clipboard)
-and `cursor_move_page` (page the cursor by one screen); these have no panel
-binding yet but are part of the editing API.
 
 ## Display
 
@@ -49,7 +47,7 @@ binding yet but are part of the editing API.
 | Two-line header (pattern / order / BPM, octave / step / state) | Done |
 | Scrolling pattern grid, two channels visible | Done |
 | Row-number gutter in hex | Done |
-| Focused-field inverse highlight | Done |
+| Focused-field inverse highlight (Note, Ins, Vol, and FX) | Done |
 | Playing-row inverse highlight | Done |
 | Status line (channel, effect, gate) | Done |
 | Transient status messages | Done |
@@ -60,7 +58,7 @@ See [ui.md](ui.md) for the layout.
 
 | Feature | Status | Notes |
 |---------|--------|-------|
-| In-memory song slots | Done | 4 slots. |
+| In-memory song slots | Done | 4 slots, selectable via TRIGGER/SEQUENCER or SHIFT+MOD. |
 | Save / load | Done | Volatile: slots are lost on power-off. |
 | Flash persistence | Not implemented | The storage interface is designed for it. See [storage.md](storage.md). |
 
@@ -69,17 +67,14 @@ See [ui.md](ui.md) for the layout.
 | Feature | Status |
 |---------|--------|
 | Play / stop / record LEDs | Done |
-| Bar LED follows the order position | Done |
-| Pad LEDs show active channels | Done |
+| Bar LED follows the pattern bar (0..3) | Done |
+| 16 Pad LEDs show active channels (Red) & channel focus (Blue) | Done |
 | Blue bar shows the edit step | Done |
 
 ## Known limitations
 
-- **Effects are stored but not executed.** The FX column round-trips through
-  the model and is shown in the status line, but no effect command (arp, slide,
-  vibrato, …) is applied at playback yet.
 - **Song / order editing is not exposed in the UI.** The order list is used by
-  playback but cannot be edited from the panel yet.
+  playback but pattern editing currently sets pattern 0..31 directly into the active playback.
 - **No live recording from pads into a running pattern** (step entry only).
 - **Storage is volatile.** See [storage.md](storage.md).
 

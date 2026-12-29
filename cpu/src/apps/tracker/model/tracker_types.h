@@ -49,6 +49,7 @@ extern "C" {
 /*----- Includes -----------------------------------------------------*/
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /*----- Macros -------------------------------------------------------*/
@@ -108,6 +109,21 @@ typedef struct {
  */
 static inline bool note_is_pitch(uint8_t note) {
     return note != NOTE_NONE && note != NOTE_OFF && note != NOTE_CUT;
+}
+
+/**
+ * @brief   Clear a cell to canonical empty state (inherit sentinels).
+ */
+static inline void cell_clear(t_cell *cell) {
+    if (cell == NULL) {
+        return;
+    }
+    cell->note = NOTE_NONE;
+    cell->velocity = 0xff;
+    cell->gate = 0xff;
+    cell->instrument = 0xff;
+    cell->fxx = 0;
+    cell->fxx_data = 0;
 }
 
 /**
