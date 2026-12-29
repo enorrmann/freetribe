@@ -42,6 +42,7 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "dev_mcu.h"
 
+#include "svc_delay.h"
 #include "svc_event.h"
 #include "svc_panel.h"
 #include "svc_systick.h"
@@ -49,6 +50,9 @@ under the terms of the GNU Affero General Public License as published by
 #include "ft_error.h"
 
 /*----- Macros -------------------------------------------------------*/
+
+// Between greetings to the MCU, until it answers. An answer takes 1 ms.
+#define GREETING_INTERVAL_US 20000
 
 /*----- Typedefs -----------------------------------------------------*/
 
@@ -266,19 +270,27 @@ static t_status _panel_init(void) {
 
     t_status result = TASK_INIT_ERROR;
 
+    uint8_t greeting[5] = {0x80};
     uint8_t panel_msg[5] = {0};
+    t_delay_state interval;
 
     // Send initial message to MCU.
-    panel_msg[0] = 0x80;
+    dev_mcu_tx_enqueue(greeting);
+    delay_start(&interval, GREETING_INTERVAL_US);
 
-    dev_mcu_tx_enqueue(panel_msg);
-
-    /// TODO: Non blocking / Timeout error?.
-    //
     // Block until MCU acknowledges.
     // System is not useful without MCU running.
-    while (dev_mcu_rx_dequeue(panel_msg) != SUCCESS)
-        ;
+    while (dev_mcu_rx_dequeue(panel_msg) != SUCCESS) {
+
+        // Bytes can be lost in both directions. If it was only asked once, the
+        // kernel would stay here forever.
+        dev_mcu_resync(systick_get());
+
+        if (delay_us(&interval)) {
+            dev_mcu_tx_enqueue(greeting);
+            delay_start(&interval, GREETING_INTERVAL_US);
+        }
+    }
 
     _panel_parse(panel_msg);
 

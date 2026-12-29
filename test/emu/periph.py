@@ -193,6 +193,9 @@ class Uart(Device):
 class Panel:
     """Control panel, only answers the first message."""
 
+    # What it does with each greeting: how many bytes of the answer arrive.
+    answers = ()
+
     def __init__(self, m, uart):
         self.uart, self.buf, self.messages = uart, bytearray(), []
         uart.on_tx = self.byte
@@ -202,7 +205,8 @@ class Panel:
         if len(self.buf) == 5:
             self.messages.append(bytes(self.buf))
             if self.buf[0] == 0x80:
-                self.uart.rx += bytes([0x80, 0, 0, 0, 1])
+                n, *self.answers = self.answers or (5,)
+                self.uart.rx += bytes([0x80, 0, 0, 0, 1])[:n]
             self.buf.clear()
 
 
@@ -211,7 +215,12 @@ class Gpio(Device):
 
     def __init__(self, m):
         super().__init__(m, 0x01E26000)
-        self.out, self.inputs = {}, {}
+        # Power button is not pressed.
+        self.out, self.inputs = {}, {(7, 15): lambda: True}
+        # Switches of the card: presence and lock, high if there is none.
+        self.inputs[4, 0] = self.inputs[4, 1] = lambda: not (
+            m.sd.card and m.sd.card.present
+        )
         self.on_change = {}
 
     def level(self, bank, pin):

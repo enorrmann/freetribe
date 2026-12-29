@@ -10,6 +10,7 @@ from emu.cache import Cache
 from emu.fat import Fat
 from emu.flash import Flash
 from emu.machine import CPU_HZ
+from emu.periph import Panel
 from emu.sd import Card
 from emu.usb import Computer
 from test_boot import boot
@@ -32,6 +33,14 @@ def test_boot(m):
     assert (1, 0, b"") in m.dsp.messages
     # 150 MHz / 25, BF523 boot ROM accepts up to 7.68 MHz.
     assert m.dsp.boot_format >> 8 & 0xFF == 24
+
+
+def test_panel_lost(m):
+    """First greeting is not heard, and the second answer loses a byte."""
+    Panel.answers = (0, 4)
+    m = started(m.elf, m.ldr)
+    greetings = [x for x in m.panel.messages if x[0] == 0x80]
+    assert len(greetings) == 3, greetings
 
 
 def test_timers(m):
