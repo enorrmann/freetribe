@@ -1,0 +1,386 @@
+# Arquitectura del Electribe 2 y de Freetribe
+
+Todo lo que se sabe del hardware, de cómo lo usa el firmware de Korg y de cómo
+lo usa el kernel de Freetribe.
+
+**Nada de este documento se midió en el equipo.** Sale de leer manuales, de
+desensamblar el firmware original y de leer nuestro código. Cada dato lleva su
+origen:
+
+| Marca | Origen | Confianza |
+| --- | --- | --- |
+| **[K]** | Firmware original de Korg (E2S `SYSTEM.VSB`), desensamblado o emulado | Alta: funciona en el equipo |
+| **[D]** | Manual o hoja de datos del fabricante (`reference/`) | Alta |
+| **[F]** | Código de Freetribe | Es lo que hace hoy el código, no prueba que sea correcto |
+| **[I]** | Inferido a partir de los anteriores | Media, se explica el razonamiento |
+| **[?]** | Sin confirmar | Hay que medirlo en el equipo |
+
+Las direcciones `0xC00xxxxx` marcadas [K] son del firmware original cargado en
+`0xC0000000`. En el archivo `SYSTEM.VSB` están en `dirección - 0xC0000000 + 0x100`.
+
+## 1. Vista general
+
+```
+                      24 MHz                                24,576 MHz
+                        |                                       |
+  USB ---- USB0 --+-----+--------------+                +-------+--------+
+  SD  -- MMCSD0 --+   AM1802           |                |  ADSP-BF523    |
+                  |   ARM926EJ-S       |== EMIFA CS2 ==>| Host DMA (DMA1)|
+  LCD ---- SPI0 --+   300 MHz          |    16 bits     |                |
+  Flash -- SPI1 --+                    |--- SPI1 ------>| SPI esclavo    |-- SPORT0 -- códec
+  Panel -- UART0 -+                    |<-- HWAIT ------|                |
+  MIDI --- UART1 -+                    |<-- FRDY -------|                |
+                  +---------+----------+                +-------+--------+
+                            |                                   |
+                       DDR2 64 MB                          SDRAM 32 MB
+```
+
+- La **CPU** maneja panel, pantalla, MIDI, USB, SD y flash.
+- El **DSP** genera y procesa el audio. Arranca por SPI1 desde la CPU.
+- Hay **dos caminos** entre los dos: SPI1 (arranque y mensajes) y un bus
+  paralelo de 16 bits al Host DMA Port del DSP. Ver la sección 3.
+
+## 2. CPU: AM1802
+
+### 2.1 Relojes
+
+| Reloj | Valor | Origen |
+| --- | --- | --- |
+| Oscilador principal | 24 MHz | [K] el PHY USB se configura con `REFFREQ = 2` (24 MHz) y el timer 1 cuenta 24.000.000 por segundo |
+| CPU (`PLL0_SYSCLK1`) | 300 MHz | [F] 24 × 25 / 2 |
+| `PLL0_SYSCLK2` | 150 MHz | [K] el divisor 300 de la UART MIDI da 31250 baudios exactos, y el timer 3 cuenta 150.000.000 por segundo |
+| `PLL0_SYSCLK3` (EMIFA) | 100 MHz | [F] 24 × 25 / 2 / 3. Sin confirmar en el arranque de Korg [?] |
+| DDR2 | 150 MHz | [F] `PLL1_SYSCLK1` = 300 MHz, dividido 2 |
+
+SPI, UART, MMCSD, EDMA y USB cuelgan de `PLL0_SYSCLK2`. [D]
+
+La aplicación de Korg **no** configura PLL, PSC ni pinmux: lo hace antes su
+cargador (SBL). [K] Con hacktribe `dev` lo hace el loader. Freetribe solo lo
+hace cuando se compila con `MAP=ocram`. [F]
+
+### 2.2 Memoria
+
+| Región | Dirección | Tamaño | Uso |
+| --- | --- | --- | --- |
+| RAM local del ARM | `0xFFFF0000` | 8 KB | Vectores (HIVECS) |
+| RAM en chip | `0x80000000` | 128 KB | Loader de hacktribe y tabla de páginas en `0x80004000`–`0x80008000`: **no pisar** mientras la MMU la use. Libre desde ~`0x80009000` |
+| DDR2 | `0xC0000000` | 64 MB | Freetribe, con el mapa por defecto |
+
+Caché: 16 KB de instrucciones y 16 KB de datos, líneas de 32 bytes. Todo buffer
+que use DMA necesita alineación a 32 bytes y limpiar o invalidar la caché. [D]
+
+### 2.3 Periféricos que usa Korg
+
+Del registro de accesos del firmware original: [K]
+
+| Periférico | Uso | Configuración |
+| --- | --- | --- |
+| UART0 | Panel (MCU) | Divisor 100. Con sobremuestreo 13× da 115.385 baudios; Freetribe pide 115.200 |
+| UART1 | MIDI por TRS | Divisor 300, 31.250 baudios |
+| SPI0 | Pantalla | 5 MHz, 8 bits (`FMT0 = 0x11D08`). Freetribe usa 30 MHz |
+| SPI1 | Flash y arranque del DSP | Flash 37,5 MHz (`0x10308`), DSP **6 MHz** (`0x11808`) |
+| EMIFA CS2 | Datos con el DSP | `CE2CFG = 0x00200101`, sección 3.2 |
+| MMCSD0 | Tarjeta SD | Sección 5 |
+| USB0 | Dispositivo USB | Sección 6 |
+| Timer 1 | 1 s a 24 MHz | Período `0x016E35FF` |
+| Timer 3 | Contador libre a 150 MHz | Período `0x08F0D17F` |
+
+**Korg no usa EDMA ni McASP.** Los pines de McASP0 están asignados, pero ningún
+código toca el periférico. Usar EDMA es una mejora nuestra, así que no hay un
+ejemplo que ya funcione en este equipo.
+
+### 2.4 Interrupciones
+
+| Evento AINTC | Periférico | Canal Korg [K] | Canal Freetribe [F] |
+| --- | --- | --- | --- |
+| 16 | MMCSD0 | 4 | – |
+| 58 | USB0 | 3 | – |
+| 53 | UART1 (MIDI) | 6 | 6 |
+| 25 | UART0 (panel) | 7 | 7 |
+| 56 | SPI1 (DSP) | – | 5 |
+| 20 | SPI0 (LCD) | – | 8 |
+
+Un canal más bajo tiene más prioridad. Los canales 0 y 1 son FIQ. [D]
+
+### 2.5 GPIO
+
+| Pin | Función | Origen |
+| --- | --- | --- |
+| GP2[12] | `HWAIT` del DSP: alto = ocupado | [K][F] |
+| GP2[15] | Selección del DSP en SPI1, manejada a mano por Korg | [K] |
+| GP6[1] | `FRDY` del Host DMA: bajo = listo | [K] |
+| GP6[9] | Reset de la pantalla | [F] |
+| GP6[10] | Reset del DSP: bajo = en reset | [K][F] |
+| GP6[3], [4], [5] | Luz de fondo roja, verde y azul | [F] |
+| GP8[1] | Pantalla: comando o dato | [F] |
+| GP6[8] | Saca de reset a la MCU del panel | [F] |
+| GP6[2], GP7[10] | Reset y reloj del ADC, según comentarios del código | [F][?] |
+| GP7[14] | Apagado | [F] |
+| GP8[15] | Se espera en alto durante el arranque, función desconocida | [F][?] |
+| GP6[6], GP7[11], GP7[13], GP6[11] | Se activan al arrancar, función desconocida | [F][?] |
+
+## 3. Enlace entre CPU y DSP
+
+### 3.1 SPI1
+
+La CPU es maestra y el DSP esclavo. Un byte de ida y uno de vuelta a la vez.
+
+- El reloj no puede pasar de **SCLK / 4**. [D] El límite cambia según el momento:
+
+  | Momento | SCLK del DSP | SPI máximo |
+  | --- | --- | --- |
+  | Arranque, con el PLL por defecto (×5, /4) | 30,72 MHz | **7,68 MHz** |
+  | Kernel en marcha (×21, /4) | 129,024 MHz | **32,26 MHz** |
+
+  Esto explica los 6 MHz de Korg.
+- `HWAIT` avisa que el DSP no puede recibir. Hay que mirarlo antes de **cada**
+  byte del arranque. [D]
+- La flash comparte SPI1, con otra selección de chip. No puede haber una
+  transferencia con el DSP y otra con la flash a la vez.
+- En nuestro kernel, los mensajes son `[tipo][id][largo][datos…]` a 30 MHz. [F]
+
+### 3.2 Host DMA Port por EMIFA
+
+**Es el camino rápido, y el que usa Korg para mover datos en marcha.** [K] La CPU
+escribe o lee directamente la memoria del DSP, y el DSP no gasta ciclos copiando.
+
+> Corrección: antes se había concluido que SPI1 era el único enlace. Era
+> incorrecto. Los dos extremos del Host DMA aparecen en el firmware de Korg.
+
+**Conexión**
+
+| CPU | DSP |
+| --- | --- |
+| EMIFA CS2, `0x60000000` | `HOST_ADDR = 0`: puerto de datos |
+| EMIFA CS2, `0x60000002` | `HOST_ADDR = 1`: configuración (escritura) y `HOST_STATUS` (lectura) |
+| GP6[1] | `HOST_ACK` / `FRDY` (PG12) |
+| Datos de 16 bits | `HOST_D0`–`D15` (PH0–PH15), control en PG11–PG15 |
+
+**Configuración de Korg**
+
+- CPU: `CE2CFG = 0x00200101`: 16 bits; en escritura y lectura, setup 1, strobe 3 y
+  hold 1 ciclos. Son 5 ciclos por acceso.
+- DSP: `HOST_CONTROL = 0x345`: habilitado, 16 bits, little endian, modo
+  interrupción (`FRDY`), lectura y escritura permitidas, `BDR = 0`.
+- El puerto usa el canal **DMA1** del DSP.
+
+**Secuencia de una escritura**, reconstruida de la rutina `0xC00146B4`:
+
+1. Esperar a que `FRDY` esté en alto.
+2. Leer `HOST_STATUS` hasta que `ALLOW_CNFG` (bit 7) sea 1.
+3. Escribir siete palabras en `0x60000002`: `0x00AB`, dirección baja, dirección
+   alta, `XCOUNT`, `XMODIFY`, `0`, `0`.
+4. Esperar `DMA_RDY` (bit 0) o `FRDY` en bajo.
+5. Por cada grupo de 16 palabras: esperar `FRDY` en bajo y escribir 16 veces en
+   `0x60000000`.
+
+**Reglas**
+
+- El total debe ser **múltiplo de 16 palabras** (32 bytes). [D] Korg completa el
+  final con un bloque de 16. [K]
+- El bit 1 de la palabra de configuración es la dirección: `0xAB` escribe en el
+  DSP. Para leer corresponde `0xA9`, el valor por defecto del manual. [D][I]
+- La interrupción de fin en el DSP debe poner `DMA_CMPLT` (bit 3 de
+  `HOST_STATUS`) para permitir la transferencia siguiente. [D]
+
+**Velocidad** [I]: 5 ciclos a 100 MHz son 50 ns por palabra, 40 MB/s de pico, sin
+contar las esperas. Audio estéreo de 32 bits a 48 kHz en los dos sentidos son
+0,77 MB/s, un 2 % de ese pico.
+
+**Estado en Freetribe** [F]: el pinmux está puesto en los dos lados y EMIFA tiene
+reloj, pero **no hay driver**: ni `CE2CFG` ni `HOST_CONTROL` se configuran.
+
+## 4. DSP: ADSP-BF523
+
+### 4.1 Relojes
+
+| Reloj | Valor | Origen |
+| --- | --- | --- |
+| CLKIN | 24,576 MHz (512 × 48 kHz) | [I] ver abajo |
+| CCLK | 516,096 MHz | `PLL_CTL = 0x2A00`, multiplicador 21 [K][F] |
+| SCLK | 129,024 MHz | `PLL_DIV = 4` [K][F] |
+
+De dónde sale CLKIN: Korg pone el refresco de la SDRAM en `0x7D6` = 2006. La
+fórmula del manual es `SCLK × 64 ms / filas − (tRAS + tRP)`. Con 24,576 MHz y 4096
+filas da **2006,00** exacto. Con 24 MHz da 1958,75 y con 25 MHz, 2040,78.
+
+**Presupuesto de cálculo** [I], con audio a 48 kHz:
+
+- 10.752 ciclos por muestra estéreo.
+- 172.032 ciclos por bloque de 16 muestras (333 µs).
+
+### 4.2 Memoria
+
+| Región | Dirección | Tamaño |
+| --- | --- | --- |
+| L1 instrucciones | `0xFFA00000` | 48 KB |
+| L1 instrucciones o caché | `0xFFA10000` | 16 KB |
+| L1 datos A | `0xFF800000` | 32 KB |
+| L1 datos B | `0xFF900000` | 32 KB |
+| L1 scratch (pila) | `0xFFB00000` | 4 KB |
+| SDRAM | `0x00000000` | 32 MB |
+
+Los 32 MB están confirmados por dos lados en el código de Korg: la prueba de
+memoria del arranque recorre direcciones hasta `0x01000000`, y las tablas de
+protección cubren `0x00000000`–`0x01FFFFFF`. [K]
+
+SDRAM: `SDBCTL = 0x13` (32 MB, 9 bits de columna) y `SDGCTL = 0xC09199CD` (CL 3,
+tRAS 7, tRP 3, tRCD 3, tWR 2). Freetribe usa los mismos tiempos. [K][F]
+
+### 4.3 Audio
+
+- SPORT0, DMA3 para recibir y DMA4 para transmitir. Palabras de 32 bits,
+  estéreo. El reloj y la sincronía de trama vienen de afuera. [F]
+- Tres buffers en anillo por sentido, bloques de `DSP_BLOCK_SIZE` = 16 muestras,
+  sin intercalar: 16 izquierdas y después 16 derechas. [F]
+- Los buffers de DMA están en el banco B, para que no compitan con las
+  variables del módulo, que están en el A. [F]
+- Interrupciones: IVG7 errores de DMA, IVG9 audio, IVG11 SPI. [F]
+
+`module_process(in, out)` recibe **un bloque entero**. Un módulo que escribe una
+sola muestra por llamada deja mudas las demás. No hay adaptador, por decisión de
+diseño.
+
+### 4.4 Compilador
+
+`bfin-elf-gcc` 4.3: no tiene LTO. `-O2` genera bucles de hardware (`LSETUP`) y
+`-O3` desenrolla los bucles fijos de 16 vueltas.
+
+## 5. Tarjeta SD
+
+| Dato | Valor | Origen |
+| --- | --- | --- |
+| Controlador | MMCSD0, `0x01C40000` | [K] |
+| Reloj de entrada | 150 MHz | [K][D] |
+| Identificación | 399 kHz (`MMCCLK = 0x35D`) | [K] |
+| Transferencia de Korg | **12,5 MHz** (`MMCCLK = 0x105`), bus de 4 bits | [K] |
+| FIFO | 64 bytes, bloques de 512 | [K] |
+| Límite del AM1802 | 52 MHz a 1,3 V, 50 MHz a 1,2 V | [D] |
+
+Divisores posibles: `150 / (2 × (CLKRT + 1))`.
+
+| `CLKRT` | Reloj | Pico con 4 bits | Modo |
+| --- | --- | --- | --- |
+| 5 | 12,5 MHz | 6,25 MB/s | El de Korg |
+| 2 | 25 MHz | 12,5 MB/s | Normal, su máximo |
+| 1 | 37,5 MHz | 18,75 MB/s | High speed, necesita `CMD6` |
+
+37,5 MHz es el máximo alcanzable: el divisor siguiente da 75 MHz, fuera de
+especificación. Es el triple que Korg. Que las pistas de la placa lo aguanten
+está sin confirmar [?], así que el driver tiene que bajar de velocidad si hay
+errores de CRC.
+
+GP4[0] y GP4[1] están en el mismo grupo de pines. Podrían ser detección de
+tarjeta y protección de escritura. [?]
+
+## 6. USB
+
+- Controlador USB0 (MUSB, USB 2.0 OTG), interrupción 58. [K]
+- PHY: `CFGCHIP2 = 0x4972`: modo dispositivo forzado, reloj interno de 24 MHz, PLL
+  encendido, detección de sesión y VBUS. Después se espera `PHYCLKGD` (bit 17). [K]
+- **Alta velocidad (480 Mbit/s) habilitada**: Korg pone `HSEN` y `ENSUSPM` con
+  `POWER |= 0x21`. [K]
+- Orden de inicio: `CTRLR = 1` (reset, esperar a que el bit 0 vuelva a 0), PHY,
+  `POWER`, interrupciones. [K]
+- Freetribe todavía no tiene driver. En `cpu/lib/am1802-csl` hay código base de
+  TI para USB, CPPI 4.1 y EDMA.
+
+**Plan para audio USB** (sin implementar): dispositivo UAC1 en la CPU y audio
+hacia y desde el DSP por el Host DMA Port, no por SPI1.
+
+El reloj de audio del DSP (24,576 MHz) y el USB son independientes. Hace falta
+un endpoint asíncrono con realimentación, o el audio va a tener cortes cada
+tanto.
+
+## 7. Carga del firmware
+
+**hacktribe, rama `dev`**: `execute_freetribe.py` envía el binario por **MIDI TRS,
+no por USB**. El loader corre en RAM en chip, configura DDR, caché y MMU, copia a
+`0xC0000000` y salta ahí.
+
+- Son 256 bytes por mensaje, unos 100 ms cada uno. [I] 70 KB tardan alrededor de
+  medio minuto.
+- El binario tiene que estar enlazado en `0xC0000000`.
+
+**`SYSTEM.VSB`**: cabecera de `0x100` bytes (`KORG SYSTEM FILE`, `E2S`, `SYSTEM`)
+y después la imagen de la CPU. [K]
+
+**Imagen del DSP dentro del firmware de Korg**: `0xC00F9E10`, 271.008 bytes,
+formato de arranque de Analog. El primer programa solo configura PLL y SDRAM; el
+segundo es la aplicación. [K]
+
+## 8. Kernel de Freetribe
+
+### 8.1 Capas
+
+```
+apps  →  services (svc_*)  →  devices (dev_*)  →  peripherals (per_*)  →  TI CSL
+```
+
+`main` llama por turnos a `knl_main_task` y a la tarea de la aplicación. No hay
+expropiación: una aplicación que tarda demora a todos los servicios. [F]
+
+### 8.2 Compilación
+
+Se compila con la imagen Docker del proyecto (`bangcorrupt/freetribe`, GCC
+12.2.1 para la CPU).
+
+| Comando | Resultado |
+| --- | --- |
+| `make APP=x MODULE=y` | Desarrollo: `-Og -g3`, `cpu/build/` |
+| `make RELEASE=1 APP=x MODULE=y` | Entrega: `-O2` con LTO, `cpu/build/release/` |
+| `MAP=ocram` | Corre en RAM en chip (128 KB) y configura todo el hardware |
+
+`libc_syscalls.c` se compila sin LTO: con LTO el enlazador descarta `_sbrk`.
+
+## 9. Errores encontrados
+
+### Corregidos
+
+| Error | Dónde | Efecto |
+| --- | --- | --- |
+| Los mensajes por SPI1 iban a 50 MHz, máximo 32,26 | `dev_dsp.c` | Fuera de especificación |
+| **El arranque del DSP iba a 50 MHz, máximo 7,68**. Ahora 6, como Korg | `dev_dsp.c` | Funcionaba fuera de especificación |
+| En el arranque se podía mandar un byte sin que el DSP hubiera leído el anterior | `per_spi.c` | `HWAIT` se miraba con un byte todavía en camino |
+| L1 de instrucciones declarada con más de 48 KB | `dsp.lds` | Un módulo grande enlazaba sobre memoria inexistente |
+| El contador de ciclos se habilitaba en `SYSCR` en vez de `SYSCFG` | `init.c` | Se escribía un registro de arranque ajeno |
+| La SDRAM del DSP se refrescaba cada 128 ms | `init.c` | Ver abajo |
+| Se respondía por SPI con el byte viejo | `per_spi.c` | Se perdían bytes de respuesta |
+| El DSP perdía mensajes si la cola se llenaba | `dev_cpu_spi.c` | Ahora frena a la CPU con `HWAIT` |
+| `wave2` escribía 2 de las 32 muestras del bloque | `wave2.c` | Audio incorrecto |
+
+**Refresco de la SDRAM.** Con 32 MB, 4 bancos y 9 bits de columna hay 8192 filas,
+no las 4096 con las que sale el valor de Korg. Con `0x7D6` se recorren todas en
+128 ms, y lo habitual en estos chips es 64. [I] Ahora se usa `0x3E6`, calculado
+para 8192. Refrescar de más nunca daña los datos y cuesta menos del 1 % del bus.
+
+### Conocidos, sin tocar
+
+- `wave2`: la grabación empieza en el índice 1 y no tiene límite; un morph negativo
+  lee fuera de la tabla; el filtro está comentado.
+- `polysynth` y `monosynth`: dividen varias veces por muestra; la suma de unísono
+  satura antes de escalar.
+- `attenuate`: es un ejemplo de perillas, no procesa por bloque.
+
+## 10. Para confirmar en el equipo
+
+1. CLKIN del DSP y ciclos reales por bloque.
+2. SPI1 a 30 MHz sin errores.
+3. Host DMA: `FRDY` en GP6[1] y velocidad real.
+4. SD a 25 y 37,5 MHz.
+5. Función de GP8[15], GP6[6], GP6[11], GP7[11], GP7[13], GP4[0] y GP4[1].
+6. Frecuencia de EMIFA que deja el cargador.
+
+## 11. Manuales
+
+En `reference/`, con sus direcciones de origen en `reference/README.md`:
+
+| Archivo | Contenido |
+| --- | --- |
+| `am1802.pdf` | AM1802, hoja de datos |
+| `spruh84c.pdf` | AM1802, manual técnico. EDMA3 cap. 14, MMC/SD cap. 20, USB cap. 25 |
+| `spraba5d.pdf` | Cargador de arranque del AM18xx (ROM y AIS) |
+| `ADSP-BF522_…_BF527.pdf` | BF523, hoja de datos |
+| `ADSP-BF52x_hwr_rev1.2.pdf` | BF52x, manual de hardware. DMA cap. 6, SDRAM cap. 7, Host DMA cap. 8, SPI cap. 22 |
+| `Blackfin_pgr_rev2.2.pdf` | Instrucciones del Blackfin |
+| `EE-240_Rev4.pdf` | Formato de arranque del Blackfin |
