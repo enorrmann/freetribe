@@ -117,6 +117,7 @@ __attribute__((used)) void *const g_test_api[] = {
     svc_audio_link_play, svc_audio_link_capture, svc_audio_link_play_level,
     svc_audio_link_underruns, test_copy, svc_dsp_task,
     dev_sd_init, dev_sd_read, dev_sd_write, dev_sd_sync, dev_sd_info,
+    dev_sd_error_count, dev_sd_error,
     dev_sd_ready,
     svc_storage_mount, svc_storage_ready, svc_storage_size,
     svc_storage_load, svc_storage_save,

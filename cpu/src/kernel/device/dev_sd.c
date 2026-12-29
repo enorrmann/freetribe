@@ -59,6 +59,7 @@ under the terms of the GNU Affero General Public License as published by
 #include "dev_sd.h"
 
 #include "svc_delay.h"
+#include "svc_systick.h"
 
 /*----- Macros -------------------------------------------------------*/
 
@@ -160,6 +161,13 @@ static bool g_early_stop;
 static t_knl_lock g_lock;
 static t_knl_lock g_bounce_lock;
 
+// Last errors, in a circle.
+static t_sd_error g_errors[SD_ERRORS];
+static uint32_t g_error_count = 0;
+
+// Card status in the last answer, 0 if there was none.
+static uint32_t g_card_status;
+
 // Changes with each step, to know if it is stuck.
 static volatile uint32_t g_steps;
 
@@ -186,6 +194,7 @@ static void _start_data(void);
 static void _step(t_mmcsd_status result);
 static void _finish(t_status status);
 static void _recover(void);
+static void _note(void);
 static void _fail_all(void);
 static t_mmcsd_status _switch_function(uint32_t argument);
 static void _slow_down(void);
@@ -222,6 +231,7 @@ static t_status _init(void) {
     delay_block_ms(2);
 
     if (_identify() != SUCCESS) {
+        _note();
         return ERROR;
     }
 
@@ -230,6 +240,7 @@ static t_status _init(void) {
 
     if (_app_command(SD_APP_SET_BUS_WIDTH, 2, MMCSD_RESPONSE_R1, NULL) !=
         MMCSD_OK) {
+        _note();
         return ERROR;
     }
     per_mmcsd_set_width(true);
@@ -237,6 +248,7 @@ static t_status _init(void) {
     // Has no effect on high capacity cards.
     if (per_mmcsd_command(SD_SET_BLOCK_LENGTH, SD_BLOCK_SIZE, MMCSD_RESPONSE_R1,
                           NULL) != MMCSD_OK) {
+        _note();
         return ERROR;
     }
 
@@ -347,7 +359,7 @@ static void _task(void) {
                 g_early_stop = true;
             }
 
-            per_mmcsd_abort();
+            // Not aborted here, or nobody would know what happened.
             g_state = STATE_ERROR;
         }
 
@@ -379,6 +391,13 @@ t_status dev_sd_sync(void) {
 }
 
 void dev_sd_info(t_sd_info *info) { *info = g_info; }
+
+uint32_t dev_sd_error_count(void) { return g_error_count; }
+
+void dev_sd_error(uint32_t index, t_sd_error *error) {
+
+    *error = g_errors[index % SD_ERRORS];
+}
 
 /*----- Static function implementations ------------------------------*/
 
@@ -536,16 +555,23 @@ static t_status _wait_transfer_state(void) {
     t_delay_state timeout;
     uint32_t status;
 
+    g_card_status = 0;
+
     delay_start(&timeout, SD_BUSY_TIMEOUT_US);
 
     while (!delay_us(&timeout)) {
 
         if (per_mmcsd_command(SD_SEND_STATUS, g_rca << 16, MMCSD_RESPONSE_R1,
-                              &status) == MMCSD_OK &&
-            status & SD_STATUS_READY &&
-            SD_STATUS_STATE(status) == SD_STATE_TRANSFER) {
+                              &status) == MMCSD_OK) {
 
-            return SUCCESS;
+            // Errors are only in the first answer.
+            g_card_status |= status;
+
+            if (status & SD_STATUS_READY &&
+                SD_STATUS_STATE(status) == SD_STATE_TRANSFER) {
+
+                return SUCCESS;
+            }
         }
         knl_wait(NULL, 1);
     }
@@ -787,6 +813,10 @@ static void _finish(t_status status) {
 /// Interrupts do nothing in this state, so it is possible to wait here.
 static void _recover(void) {
 
+    _note();
+
+    t_sd_error *error = &g_errors[(g_error_count - 1) % SD_ERRORS];
+
     per_mmcsd_abort();
 
     g_info.retries++;
@@ -794,8 +824,16 @@ static void _recover(void) {
     // Not needed after every error. Ignore the answer.
     per_mmcsd_command(SD_STOP, 0, MMCSD_RESPONSE_R1, NULL);
 
-    if (_wait_transfer_state() != SUCCESS) {
+    uint32_t start = systick_get();
+    t_status status = _wait_transfer_state();
+
+    error->answer_ms = systick_get() - start;
+    error->card = g_card_status;
+    error->inserted = dev_sd_inserted();
+
+    if (status != SUCCESS) {
         // Removed, or needs power up again.
+        error->lost = true;
         g_ready = false;
         _fail_all();
         return;
@@ -813,6 +851,37 @@ static void _recover(void) {
     }
 
     _start_request();
+}
+
+/// Remember what went wrong, before anything changes.
+static void _note(void) {
+
+    t_mmcsd_details details;
+
+    // Without a card, identification fails as many times as somebody tries.
+    // They count as one, or nothing would remain of what happened before.
+    bool again = g_head == NULL && g_error_count != 0 &&
+                 g_errors[(g_error_count - 1) % SD_ERRORS].count == 0;
+
+    if (!again) {
+        g_error_count++;
+    }
+
+    t_sd_error *error = &g_errors[(g_error_count - 1) % SD_ERRORS];
+
+    per_mmcsd_details(&details);
+
+    // Queue is empty while the card is identified.
+    *error = (t_sd_error){
+        .block = g_head != NULL ? g_head->block : 0,
+        .count = g_head != NULL ? g_head->count : 0,
+        .clock = g_info.clock,
+        .events = details.events,
+        .left = details.left,
+        .command = details.command,
+        .inserted = dev_sd_inserted(),
+        .lost = g_head == NULL,
+    };
 }
 
 static void _fail_all(void) {

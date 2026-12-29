@@ -84,6 +84,13 @@ typedef struct {
     bool early_stop; ///< Finish a write before the card confirms it.
 } t_mmcsd_data;
 
+/// What the controller saw in the last operation.
+typedef struct {
+    uint32_t events; ///< Collected from MMCST0.
+    uint16_t left;   ///< Blocks that were not transferred.
+    uint8_t command; ///< Index.
+} t_mmcsd_details;
+
 /// Called from interrupt.
 typedef void (*t_mmcsd_callback)(t_mmcsd_status status);
 
@@ -122,6 +129,9 @@ void per_mmcsd_poll(void);
 
 /// Forget the operation in progress, without calling back.
 void per_mmcsd_abort(void);
+
+/// To know why an operation failed. Not after aborting it.
+void per_mmcsd_details(t_mmcsd_details *details);
 
 /// True if a write that did not finish had already sent all of its data.
 bool per_mmcsd_data_sent(void);

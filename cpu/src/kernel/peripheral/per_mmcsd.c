@@ -95,6 +95,7 @@ under the terms of the GNU Affero General Public License as published by
 #define ST1_BUSY (1 << 0)
 
 // MMCCMD, response types are in `t_mmcsd_response`.
+#define CMD_INDEX 0x3f
 #define CMD_PPLEN (1 << 7)
 #define CMD_BSYEXP (1 << 8)
 #define CMD_DTRW (1 << 11)
@@ -349,6 +350,13 @@ void per_mmcsd_abort(void) {
 
     MMCSD_REG(MMCSD_MMCFIFOCTL) = FIFO_RESET;
     MMCSD_REG(MMCSD_MMCFIFOCTL) = 0;
+}
+
+void per_mmcsd_details(t_mmcsd_details *details) {
+
+    details->events = g_status;
+    details->left = MMCSD_REG(MMCSD_MMCNBLC);
+    details->command = MMCSD_REG(MMCSD_MMCCMD) & CMD_INDEX;
 }
 
 bool per_mmcsd_data_sent(void) {

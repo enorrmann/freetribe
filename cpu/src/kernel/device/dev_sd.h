@@ -56,6 +56,9 @@ extern "C" {
 // at full speed.
 #define SD_REQUEST_BLOCKS 128
 
+// Errors that are remembered.
+#define SD_ERRORS 16
+
 /*----- Typedefs -----------------------------------------------------*/
 
 typedef struct {
@@ -66,6 +69,20 @@ typedef struct {
     bool high_speed;    ///< Card accepted high speed mode.
     bool high_capacity; ///< SDHC or SDXC.
 } t_sd_info;
+
+/// Something that went wrong, even if it was solved later.
+typedef struct {
+    uint32_t block;     ///< First of the request.
+    uint32_t count;     ///< Blocks of the request, 0 while identifying.
+    uint32_t clock;     ///< Hz.
+    uint32_t events;    ///< MMCST0 of the controller, 0 if nothing happened.
+    uint32_t card;      ///< Status that the card gave next, 0 if none.
+    uint16_t left;      ///< Blocks not transferred.
+    uint16_t answer_ms; ///< Until the card was ready again, or given up.
+    uint8_t command;    ///< The one which failed.
+    bool lost;          ///< Card did not come back.
+    bool inserted;      ///< Switch of the socket, after that.
+} t_sd_error;
 
 /// One transfer in the queue. Must exist until `done` is true.
 typedef struct t_sd_request {
@@ -118,6 +135,11 @@ void dev_sd_task(void);
 t_status dev_sd_sync(void);
 
 void dev_sd_info(t_sd_info *info);
+
+/// Errors since power on, of all cards. The last SD_ERRORS can be read, first
+/// one is 0.
+uint32_t dev_sd_error_count(void);
+void dev_sd_error(uint32_t index, t_sd_error *error);
 
 #ifdef __cplusplus
 }

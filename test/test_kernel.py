@@ -302,8 +302,17 @@ def test_sd_cards(m):
         )
 
 
+def _sd_error(m, i):
+    b = m.sym(BUF) + 0x70100
+    m.call("dev_sd_error", i, b)
+    return dict(zip(("block", "count", "clock", "events", "card", "left",
+                     "ms", "command", "lost", "inserted"),
+                    struct.unpack("<5I2H3B", m.mem(b, 27))))
+
+
 def test_sd_errors(m):
     rnd = random.Random(6)
+    first = m.call("dev_sd_error_count")
     # Board does not manage 37.5 MHz: goes down one step, nothing is lost.
     r, i = _sd(m)
     m.sd.flip = lambda hz: hz > 30_000_000
@@ -311,6 +320,13 @@ def test_sd_errors(m):
     b = m.sym(BUF) + 0x70000
     m.call("dev_sd_info", b)
     assert m.u32(b + 4) == 25_000_000 and m.u32(b + 12) == 1
+    # Three times the same, and it knows what they were.
+    assert m.call("dev_sd_error_count") == first + 3 == first + m.u32(b + 8)
+    for k in range(3):
+        e = _sd_error(m, first + k)
+        assert e["events"] & 0x20 and e["command"] == 25, e
+        assert (e["block"], e["count"], e["clock"]) == (50, 16, 37_500_000), e
+        assert e["card"] >> 9 & 15 == 4 and e["inserted"] and not e["lost"], e
     # An error now and then does not reduce the clock.
     r, i = _sd(m)
     count = iter(range(10**9))
@@ -321,9 +337,19 @@ def test_sd_errors(m):
     m.sd.flip = None
     # No card, or removed. Must return and not hang.
     m.sd.card.present = False
+    first = m.call("dev_sd_error_count")
+    # Slices that end anywhere, or the emulator never finds interrupts enabled.
+    quantum, m.quantum = m.quantum, 37
     assert m.call("dev_sd_read", 0, m.sym(BUF), 4, ms=4000) != 0
+    m.quantum = quantum
     assert m.call("dev_sd_ready") == 0
     assert m.call("dev_sd_init", ms=3000) != 0
+    assert m.call("dev_sd_error_count") == first + 2
+    e = _sd_error(m, first)
+    assert e["lost"] and e["card"] == 0 and e["ms"] >= 740 and e["events"] & 0x10, e
+    assert (e["command"], e["block"], e["count"]) == (18, 0, 4), e
+    e = _sd_error(m, first + 1)
+    assert e["lost"] and e["count"] == 0 and e["events"] & 0x10, e
     assert not m.sd.errors, m.sd.errors[:4]
 
 
