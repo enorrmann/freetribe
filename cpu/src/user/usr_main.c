@@ -42,6 +42,7 @@ under the terms of the GNU Affero General Public License as published by
 #include <stdint.h>
 
 #include "ft_error.h"
+#include "knl_sched.h"
 
 #include "usr_main.h"
 
@@ -115,6 +116,11 @@ static t_status _usr_init(void) {
     t_status result = ERROR;
 
     result = app_init();
+
+    // Tasks created by the app can run now. This loop is one of them.
+    if (result == SUCCESS && g_knl_scheduler != NULL) {
+        g_knl_scheduler->start();
+    }
 
     return result;
 }

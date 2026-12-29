@@ -39,8 +39,10 @@ under the terms of the GNU Affero General Public License as published by
 #include <sys/stat.h>
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
+#include "knl_sched.h"
 #include "svc_midi.h"
 
 #include <unistd.h>
@@ -60,6 +62,8 @@ under the terms of the GNU Affero General Public License as published by
 /*----- Static variable definitions ----------------------------------*/
 
 /*----- Extern variable definitions ----------------------------------*/
+
+const t_knl_scheduler *g_knl_scheduler = NULL;
 
 /*----- Static function prototypes -----------------------------------*/
 
@@ -83,6 +87,22 @@ void *_sbrk(int nbytes) {
     heap_ptr += nbytes;
 
     return base;
+}
+
+// Memory allocator is used by all tasks.
+
+void __malloc_lock(struct _reent *reent) {
+
+    if (g_knl_scheduler != NULL) {
+        g_knl_scheduler->suspend();
+    }
+}
+
+void __malloc_unlock(struct _reent *reent) {
+
+    if (g_knl_scheduler != NULL) {
+        g_knl_scheduler->resume();
+    }
 }
 
 int _write(int file, char *buffer, int length) {

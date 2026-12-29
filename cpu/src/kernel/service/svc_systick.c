@@ -42,6 +42,7 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "csl_interrupt.h"
 
+#include "knl_sched.h"
 #include "per_timer.h"
 
 /*----- Macros -------------------------------------------------------*/
@@ -113,6 +114,10 @@ void _systick_isr(void) {
 
     /// TODO: Handle overflow (7 weeks at 1ms interval).
     g_systick++;
+
+    if (g_knl_scheduler != NULL) {
+        g_knl_scheduler->tick();
+    }
 
     if (p_systick_callback != NULL) {
         (*p_systick_callback)(g_systick);

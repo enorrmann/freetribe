@@ -169,7 +169,15 @@ void delay_block_ms(uint32_t time) { delay_block_us(time * 1000); }
 
 uint32_t delay_get_current_count(void) { return timer_count_get(DELAY_TIMER); }
 
-/// TODO: Get elapsed time.
+uint32_t delay_get_elapsed_cycles(uint32_t *start_count) {
+
+    uint32_t now = delay_get_current_count();
+    uint32_t elapsed = _count_delta(*start_count, now);
+
+    *start_count = now;
+
+    return elapsed;
+}
 
 void delay_cycles(uint32_t count) {
 

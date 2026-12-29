@@ -364,7 +364,7 @@ Detalles del controlador:
 
 Medido en el emulador, reproduciendo y grabando estéreo a la vez, con pausas de 300 ms de
 la tarjeta: ningún corte y ningún cuadro perdido. A 24 bits en los dos sentidos la CPU
-ejecuta 4,7 millones de instrucciones por segundo (release), el **1,6 %** de 300 millones.
+ejecuta 5,0 millones de instrucciones por segundo (release), el **1,6 %** de 300 millones.
 Más de la mitad es mover el audio por Host DMA con la CPU; la tarjeta casi no cuesta. Las
 esperas de bus y los fallos de caché no están incluidos: hay que medirlos en el equipo.
 
@@ -417,8 +417,8 @@ segundo es la aplicación. [K]
 apps  →  services (svc_*)  →  devices (dev_*)  →  peripherals (per_*)  →  TI CSL
 ```
 
-`main` llama por turnos a `knl_main_task` y a la tarea de la aplicación. No hay
-expropiación: una aplicación que tarda demora a todos los servicios. [F]
+`main` llama por turnos a `knl_main_task` y a la tarea de la aplicación. Una
+aplicación que tarda demora a todos los servicios, salvo que use tareas (8.4). [F]
 
 Un servicio que necesita atención periódica se anota con `svc_background_add` cuando
 empieza a usarse. Así las aplicaciones que no usan, por ejemplo, la SD no la enlazan ni
@@ -445,12 +445,72 @@ ejecuta el ARM926 y los periféricos están modelados en Python según el manual
 Hace falta el paquete de Python `unicorn`.
 
 Sirve para lógica, secuencias de registros, interrupciones y contenido de los
-datos. Los archivos que escribe el firmware se controlan con `fsck.fat` y con un lector
+datos. Todo lo que se prueba está en esa única aplicación. Los archivos que escribe el firmware se controlan con `fsck.fat` y con un lector
 de FAT independiente. **No mide velocidad**: no modela caché ni tiempos de bus. Sí hay un
 verificador de coherencia (`test/emu/cache.py`) que supone el peor caso para cada línea
 de los búferes y avisa si falta limpiar o invalidar la caché. Los modelos salen
 de los mismos manuales que el código, así que un error de interpretación del
 manual puede estar en los dos lados. Nada de esto reemplaza al equipo.
+
+### 8.4 Scheduler
+
+Está en `cpu/src/kernel/rtos` y tiene la interfaz de FreeRTOS V11: los mismos
+encabezados, nombres y resultados. Sirve la documentación de FreeRTOS.
+
+**Cómo se usa.** La aplicación crea sus tareas en `app_init`. Cuando termina, el kernel
+arranca el scheduler solo; `vTaskStartScheduler` también existe, y a diferencia del
+original vuelve. El bucle principal pasa a ser una tarea más, `main`, con prioridad 0:
+`app_run` y los servicios siguen igual, y cualquier tarea con más prioridad los
+interrumpe. Una aplicación sin tareas no enlaza nada de esto y sólo paga 4 instrucciones
+por interrupción y una comparación por milisegundo.
+
+**Cómo funciona.**
+
+- Una lista por prioridad (31) y una palabra con un bit por lista. La siguiente se
+  encuentra con un `CLZ`, no importa cuántas tareas haya.
+- Una tarea que espera por su cuenta guarda sólo `r4-r11` y la dirección (10
+  palabras). Una interrumpida guarda todo (17). La primera palabra dice cuál es.
+- El cambio desde una interrupción se hace a la salida de `IRQHandler`: si
+  `g_rtos_switch` no es 0, salta ahí en vez de volver. No hace falta
+  `portYIELD_FROM_ISR`, aunque se acepta.
+- Las secciones críticas enmascaran IRQ. Son cortas; lo que más tarda es insertar en
+  orden en la lista de esperas, que crece con la cantidad de tareas esperando.
+- `malloc` y `free` se pueden usar desde cualquier tarea.
+- El tiempo de cada tarea se mide con el timer 3, a 150 MHz, no por ticks.
+
+**Costo**, en instrucciones, compilado en release y medido en el emulador:
+
+| | Freetribe | FreeRTOS V11.3.3 |
+| --- | --- | --- |
+| Avisar a otra tarea y cambiar a ella | 170 | 187 |
+| Tomar y devolver un mutex | 144 | 166 |
+| Esperar y volver a la anterior | 126 | 363, incluye ceder la tarea `IDLE` |
+| Tick sin nada que hacer | 72 | no medido |
+
+El tick agrega 72 000 instrucciones por segundo, el 0,02 % de la CPU. Son
+instrucciones y no ciclos: falta medir en el equipo.
+
+**Diferencias con FreeRTOS**, a propósito:
+
+- Una tarea interrumpida por otra de más prioridad sigue primera entre las de su
+  nivel. En FreeRTOS pasa al final.
+- La prioridad que presta un mutex pasa de una tarea a otra si están encadenadas, y se
+  recalcula en el momento cuando alguien deja de esperar, o si se devuelven varios.
+- `xEventGroupSetBitsFromISR` actúa en el momento, sin pasar por la tarea de timers.
+- La tarea de timers se crea la primera vez que se usa uno.
+- No hay conjuntos de colas (*queue sets*), corrutinas, MPU ni modo sin tick.
+- No corre con `NESTED_INTERRUPTS`.
+
+**Cómo se comprobó.** `test/app/rtos_random.c` son seis tareas, timers e
+interrupciones que usan toda la interfaz al azar; el tiempo sólo avanza cuando nadie
+puede correr, así que lo que pasa depende sólo de la semilla. El mismo programa se
+compila con el FreeRTOS original y los dos registros tienen que ser idénticos.
+`make test` compara con los resultados guardados en `test/reference/expected.txt`, y
+`make -C test reference FREERTOS=carpeta` los vuelve a generar. Aparte hay pruebas de
+tiempo, de registros y de carga con interrupciones en cualquier instrucción.
+
+Las funciones de los servicios no están pensadas para llamarse desde varias tareas a la
+vez, salvo que se diga lo contrario.
 
 ## 9. Errores encontrados
 
@@ -472,6 +532,7 @@ manual puede estar en los dos lados. Nada de esto reemplaza al equipo.
 | `flash_write` copiaba hasta el fin del sector aunque el dato fuera más corto | `dev_flash.c` | Leía de más y escribía basura en la flash |
 | La flash no tenía selección de chip y su envío y recepción estaban vacíos | `dev_flash.c` | No funcionaba; ninguna app la usa |
 | La pila de interrupciones tenía 256 bytes | `init.S` | El driver de la SD usa 200. Ahora 1 KB |
+| Nadie llamaba a los constructores de objetos globales de C++ | `startup.c`, `cpu.lds` | Un objeto global quedaba sin iniciar |
 | La flash y el DSP podían usar SPI1 a la vez | `dev_dsp.c` | Ahora hay turnos: `dev_dsp_spi_acquire` y `release` |
 
 **Refresco de la SDRAM.** Con 32 MB, 4 bancos y 9 bits de columna hay 8192 filas,
@@ -496,7 +557,8 @@ para 8192. Refrescar de más nunca daña los datos y cuesta menos del 1 % del bu
 5. Función de GP8[15], GP6[6], GP6[11], GP7[11], GP7[13], GP4[0] y GP4[1].
 6. Frecuencia de EMIFA que deja el cargador.
 7. Flash: leer el identificador (`flash_id`) antes de probar cualquier escritura.
-8. Si hacen falta los 2 s de espera al arrancar (`svc_system.c`), casi todo el
+8. Costo real, en ciclos, de un cambio de tarea y del tick.
+9. Si hacen falta los 2 s de espera al arrancar (`svc_system.c`), casi todo el
    tiempo de inicio.
 
 ## 11. Manuales

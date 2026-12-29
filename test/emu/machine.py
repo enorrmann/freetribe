@@ -62,6 +62,7 @@ class Machine:
         self.devices = {}
         self.swi = False
         self.stop = False
+        self.random = None  # Interrupt at any instruction, if set.
         self.sleep_cycles = 0
         self.irq_count = {}
         self.fault = None
@@ -248,6 +249,8 @@ class Machine:
     def step(self):
         """Run a slice, then deliver events and interrupts."""
         n = self.quantum
+        if self.random:
+            n = self.random.randrange(1, n)
         if self.events:
             n = max(1, min(n, self.events[0][0] - self.now))
         try:
@@ -301,6 +304,7 @@ class Machine:
         def block(uc, a, size, u):
             self.instructions += size // 4
 
+        self.uc.ctl_flush_tb()  # Or code that has already run is not counted.
         self.uc.hook_add(unicorn.UC_HOOK_BLOCK, block)
 
     def in_main(self):

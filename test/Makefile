@@ -5,7 +5,7 @@ IMAGE ?= bangcorrupt/freetribe:latest
 PYTHON ?= python3
 OUT := $(CURDIR)/build
 
-.PHONY: all build run dsp clean
+.PHONY: all build run dsp reference clean
 
 all: run dsp
 
@@ -18,6 +18,13 @@ run: build
 
 dsp:
 	docker run --rm --network none -v "$(CURDIR)/..":/src:ro --entrypoint bash $(IMAGE) /src/test/dsp.sh
+
+# Same programs with the original FreeRTOS, to know what is correct. Only needed
+# if app/rtos_random.c changes. FREERTOS is the folder with tasks.c.
+reference:
+	mkdir -p $(OUT)
+	docker run --rm --network none -v "$(CURDIR)/..":/src:ro -v "$(OUT)":/out -v "$(abspath $(FREERTOS))":/freertos:ro --entrypoint bash $(IMAGE) /src/test/reference/build.sh
+	$(PYTHON) $(CURDIR)/test_rtos.py $(OUT)
 
 clean:
 	rm -rf $(OUT)

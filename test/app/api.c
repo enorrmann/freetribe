@@ -26,6 +26,15 @@
 #include "svc_stream.h"
 #include "svc_systick.h"
 
+// Scheduler, in rtos.c and rtos_random.c.
+void vTaskStartScheduler(void);
+void rtos_app_init(void);
+uint32_t rtos_random(uint32_t seed, uint32_t ticks);
+uint32_t rtos_tasks(void), rtos_time(void), rtos_context(void);
+uint32_t rtos_mutex(void), rtos_lists(void), rtos_stress(uint32_t ms);
+uint32_t rtos_mutex_chain(void), rtos_overflow(void), rtos_sections(void);
+uint32_t rtos_cost(void), rtos_load(void);
+
 volatile uint32_t g_copies;
 volatile t_status g_copy_status;
 
@@ -75,6 +84,9 @@ __attribute__((used)) void *const g_test_api[] = {
     svc_audio_file_record_stop, svc_audio_file_play_state,
     svc_audio_file_record_state, svc_audio_file_record_position,
     svc_audio_file_record_lost, test_run,
+    vTaskStartScheduler, rtos_random, rtos_tasks, rtos_time, rtos_context,
+    rtos_mutex, rtos_lists, rtos_stress, rtos_mutex_chain, rtos_overflow,
+    rtos_sections, rtos_cost, rtos_load,
     g_test_streams, (void *)&g_test_stream_size,
 };
 
@@ -85,6 +97,7 @@ uint32_t g_app_runs;
 t_status app_init(void) {
     // Table must be read or it is dropped by whole program optimisation.
     asm volatile("" : : "r"(g_test_api), "r"(g_test_buffer));
+    rtos_app_init();
     return SUCCESS;
 }
 

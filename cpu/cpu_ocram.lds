@@ -47,7 +47,13 @@ SECTIONS
     } > OC_RAM
 
     .preinit_array : { KEEP(*(.preinit_array*)) } > OC_RAM
-    .init_array : { KEEP(*(.init_array*)) } > OC_RAM
+    .init_array :
+    {
+        __init_array_start = .;
+        KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
+        KEEP(*(.init_array))
+        __init_array_end = .;
+    } > OC_RAM
     .fini_array : { KEEP(*(.fini_array*)) } > OC_RAM
 
     .data : ALIGN(32)

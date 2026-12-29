@@ -71,7 +71,9 @@ void delay_start(t_delay_state *state, uint32_t time);
 void delay_block_us(uint32_t time);
 void delay_block_ms(uint32_t time);
 uint32_t delay_get_current_count(void);
-uint32_t delay_get_elapsed_cycles(uint32_t start_count);
+
+/// Cycles since `start_count`, up to one second, and starts again from now.
+uint32_t delay_get_elapsed_cycles(uint32_t *start_count);
 void delay_cycles(uint32_t count);
 bool delay_ready(void);
 

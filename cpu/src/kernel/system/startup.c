@@ -120,6 +120,10 @@ static volatile unsigned int page_table[4 * 1024]
 
 int main(void);
 
+// Constructors of C++ objects, addresses set by the linker.
+extern void (*const __init_array_start[])(void);
+extern void (*const __init_array_end[])(void);
+
 /*----- Static function prototypes -----------------------------------*/
 
 static void _copy_vector_table(void);
@@ -192,6 +196,11 @@ void start_boot(void) {
 
     // Initialize the vector table with opcodes.
     _copy_vector_table();
+
+    for (void (*const *p)(void) = __init_array_start; p != __init_array_end;
+         p++) {
+        (*p)();
+    }
 
     main();
 

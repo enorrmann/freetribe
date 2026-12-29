@@ -49,7 +49,13 @@ SECTIONS
     } > EXT_RAM
 
     .preinit_array : { KEEP(*(.preinit_array*)) } > EXT_RAM
-    .init_array : { KEEP(*(.init_array*)) } > EXT_RAM
+    .init_array :
+    {
+        __init_array_start = .;
+        KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
+        KEEP(*(.init_array))
+        __init_array_end = .;
+    } > EXT_RAM
     .fini_array : { KEEP(*(.fini_array*)) } > EXT_RAM
 
     .data : ALIGN(32)

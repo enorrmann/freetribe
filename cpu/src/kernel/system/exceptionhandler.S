@@ -88,6 +88,9 @@
         .global CPUAbortHandler
         .global fnRAMVectors  
         .global p_IRQPriority
+
+@ Set by the scheduler, which is not in the image if there are no tasks.
+        .comm g_rtos_switch, 4, 4
         
         .equ ADDR_HIPVR1, SOC_AINTC_0_REGS + AINTC_HIPVR(0)
         .equ ADDR_HIPVR2, SOC_AINTC_0_REGS + AINTC_HIPVR(1)
@@ -255,6 +258,10 @@ IRQHandler:
         LDR      r1, [r0]                 @ R1 contains address of ISR
         ADD      r14, pc, #0              @ Save return address in LR
         LDR      pc, [r1]                 @ Go to ISR (still in IRQ mode)
+        LDR      r0, =g_rtos_switch
+        LDR      r0, [r0]                 @ Address, or 0 if not needed
+        CMP      r0, #0
+        BXNE     r0                       @ Return to another task
         LDMFD    r13!, {r0-r3, r12, r14}  @ Restore registers from IRQ stack
         SUBS     pc, r14, #0x4            @ Return to program before IRQ
 

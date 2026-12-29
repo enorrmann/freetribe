@@ -11,12 +11,14 @@ from emu.flash import Flash
 from emu.machine import CPU_HZ
 from emu.sd import Card
 from test_boot import boot
+from test_rtos import *
 
 BUF = "g_test_buffer"
 
 
 def started(elf, ldr):
     m = boot(elf, ldr)
+    m.elf, m.ldr = elf, ldr
     m.flash = Flash(m)
     runs = m.sym("g_app_runs")
     assert m.run(4000, lambda: m.u32(runs) > 3 and m.in_main()), m.where()
@@ -721,6 +723,39 @@ def test_audio_load(m):
         a.check()
 
 
+def test_rtos_services(m):
+    """Other tasks run at the same time, nothing changes for the kernel."""
+    m.call("rtos_load")
+    load = m.u32(m.sym("g_load"))
+    for f in (test_flash_dsp, test_sd, test_storage, test_audio_file):
+        copy = os.fork()
+        if not copy:
+            code = 1
+            try:
+                f(m)
+                assert m.u32(m.sym("g_load")) > load + 100
+                code = 0
+            except BaseException:
+                traceback.print_exc()
+            os._exit(code)
+        assert os.waitstatus_to_exitcode(os.waitpid(copy, 0)[1]) == 0, f
+
+
+def test_rtos_app(m):
+    """Tasks created by the application when it starts."""
+    if m.symbols.get("g_reference_main"):
+        return
+    n = boot(m.elf, m.ldr)
+    n.flash = Flash(n)
+    n.w32(n.sym("g_make_tasks"), 0x80000001)
+    runs, made = n.sym("g_app_runs"), n.sym("g_made_runs")
+    assert n.run(4000, lambda: n.u32(runs) > 3)
+    a, b = n.u32(runs), n.u32(made)
+    n.run(200)
+    # Main loop is a task and continues.
+    assert n.u32(runs) - a > 100 and 19 <= n.u32(made) - b <= 21
+
+
 def main():
     """Start once, then run each test in a copy of the machine."""
     d, build, names = sys.argv[1], sys.argv[2], sys.argv[3:]
@@ -742,7 +777,9 @@ def main():
                 code = 0
             except BaseException as e:
                 where = traceback.extract_tb(e.__traceback__)
-                here = [x for x in where if x.filename == __file__][-1]
+                here = [
+                    x for x in where if os.path.basename(x.filename)[:5] == "test_"
+                ][-1]
                 print(
                     f"  {build:8} {name:14} FAILED {e!r}\n"
                     f"    line {here.lineno}: {here.line}",
