@@ -211,20 +211,39 @@ void module_process(fract32 *in, fract32 *out) {
 
         
 
+    // Proceso por bloques: el kernel llama a esta función una vez cada
+    // BLOCK_SIZE muestras (16), y ya no una vez por muestra. Hay que llenar
+    // el bloque completo en cada llamada.
+    //
+    // Los canales no van intercalados. Primero están las BLOCK_SIZE muestras
+    // del izquierdo y después las BLOCK_SIZE del derecho.
+    fract32 *outl = out;
+    fract32 *outr = out + BLOCK_SIZE;
+
     fract32 output;
+
+    // Los parámetros solo cambian entre bloques,
+    // alcanza con calcular el nivel una vez.
     fract32 amp_level_scaled = g_module.amp_level / MAX_VOICES;
 
-    output = mult_fr1x32x32(Custom_Aleph_MonoVoice_next(&g_module.voice[0]),
-                            amp_level_scaled);
-    int i;
-    for (i = 1; i < MAX_VOICES; i++) {
-        output += mult_fr1x32x32(
-            Custom_Aleph_MonoVoice_next(&g_module.voice[i]), amp_level_scaled);
-    }
+    int frame;
+    for (frame = 0; frame < BLOCK_SIZE; frame++) {
 
-    // Set output.
-    out[0] = output;
-    out[1] = output;
+        // La mezcla de voces es la misma de antes, para una muestra.
+        output = mult_fr1x32x32(Custom_Aleph_MonoVoice_next(&g_module.voice[0]),
+                                amp_level_scaled);
+        int i;
+        for (i = 1; i < MAX_VOICES; i++) {
+            output +=
+                mult_fr1x32x32(Custom_Aleph_MonoVoice_next(&g_module.voice[i]),
+                               amp_level_scaled);
+        }
+
+        // Set output.
+        // Antes: out[0] = output; out[1] = output;
+        outl[frame] = output;
+        outr[frame] = output;
+    }
 }
 
 void module_set_param_voice(uint16_t voice_index, uint16_t param_index,
