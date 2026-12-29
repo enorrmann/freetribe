@@ -62,6 +62,10 @@ void per_spi_init(void);
 void per_spi_register_callback(t_spi_event event, void (*callback)());
 void per_spi_trx_int(uint8_t *tx_buffer, uint8_t *rx_buffer, uint32_t length);
 
+void per_spi_hold(void);
+void per_spi_release(void);
+uint32_t per_spi_errors(void);
+
 #ifdef __cplusplus
 }
 #endif

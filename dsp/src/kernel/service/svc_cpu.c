@@ -46,6 +46,10 @@ under the terms of the GNU Affero General Public License as published by
 #include "per_gpio.h"
 #include "per_spi.h"
 
+#include "per_sport.h"
+
+#include "dev_cpu_spi.h"
+
 #include "module.h"
 
 #include "knl_profile.h"
@@ -53,6 +57,7 @@ under the terms of the GNU Affero General Public License as published by
 /*----- Macros -------------------------------------------------------*/
 
 #define MSG_START 0xf0
+#define MSG_HEADER_LEN 4
 
 /*----- Typedefs -----------------------------------------------------*/
 
@@ -121,7 +126,6 @@ static t_status _handle_module_get_param_name(uint8_t *payload, uint8_t length);
 static t_status _handle_system_check_ready(void);
 
 static t_status _handle_system_get_port_state(void);
-static t_status _handle_system_set_port_state(uint8_t *payload, uint8_t length);
 
 static t_status _handle_system_get_profile(void);
 
@@ -162,7 +166,9 @@ void svc_cpu_task(void) {
     case STATE_RUN:
 
         // Handle received bytes.
-        if (dev_cpu_spi_rx_dequeue(&cpu_byte) == SUCCESS) {
+        // Audio goes first, continue after next block.
+        while (!sport0_block_received() &&
+               dev_cpu_spi_rx_dequeue(&cpu_byte) == SUCCESS) {
             _cpu_receive(cpu_byte);
         }
         break;
@@ -203,6 +209,11 @@ static void _transmit_message(uint8_t msg_type, uint8_t msg_id,
                               uint8_t *payload, uint8_t length) {
     //
     uint8_t msg_start = MSG_START;
+
+    // Send whole messages, or none. CPU stops waiting after a timeout.
+    if (dev_cpu_spi_tx_free() < (uint32_t)length + MSG_HEADER_LEN) {
+        return;
+    }
 
     dev_cpu_spi_tx_enqueue(&msg_start);
     dev_cpu_spi_tx_enqueue(&msg_type);
@@ -248,7 +259,14 @@ static void _cpu_receive(uint8_t byte) {
 
     case PARSE_PAYLOAD_LENGTH:
         length = byte;
-        state = PARSE_PAYLOAD;
+        count = 0;
+        if (length == 0) {
+            // Nothing else to wait for.
+            _handle_message(msg_type, msg_id, payload, length);
+            state = PARSE_START;
+        } else {
+            state = PARSE_PAYLOAD;
+        }
         break;
 
     case PARSE_PAYLOAD:
@@ -324,6 +342,7 @@ static t_status _handle_system_message(uint8_t msg_id, uint8_t *payload,
 
     case SYSTEM_CHECK_READY:
         result = _handle_system_check_ready();
+        break;
 
     case SYSTEM_GET_PORT_STATE:
         result = _handle_system_get_port_state();
@@ -348,6 +367,10 @@ static t_status _handle_system_message(uint8_t msg_id, uint8_t *payload,
 static t_status _handle_module_get_param_value(uint8_t *payload,
                                                uint8_t length) {
 
+    if (length < 4) {
+        return ERROR;
+    }
+
     /// TODO: Union struct for message parsing.
     uint16_t module_id = (payload[1] << 8) | payload[0];
 
@@ -368,7 +391,11 @@ static t_status _handle_module_set_param_value(uint8_t *payload,
                                                uint8_t length) {
 
     /// TODO: Union struct for message parsing.
-    int16_t module_id = (payload[1] << 8) | payload[0];
+    // module_id not supported yet.
+    if (length < 8) {
+        return ERROR;
+    }
+
 
     uint16_t param_index = (payload[3] << 8) | payload[2];
 
@@ -376,7 +403,6 @@ static t_status _handle_module_set_param_value(uint8_t *payload,
     int32_t param_value = (payload[7] << 24) | (payload[6] << 16) |
                           (payload[5] << 8) | payload[4];
 
-    // module_id not supported yet.
     module_set_param(param_index, param_value);
 
     /// TODO: Error handling and protocol reset.
@@ -389,7 +415,11 @@ static t_status _handle_module_get_param_name(uint8_t *payload,
     uint16_t module_id;
     uint16_t param_index;
 
-    char param_name[MAX_PARAM_NAME_LENGTH];
+    char param_name[MAX_PARAM_NAME_LENGTH] = {0};
+
+    if (length < 4) {
+        return ERROR;
+    }
 
     /// TODO: Union struct for message parsing.
     module_id = (payload[1] << 8) | payload[0];
@@ -407,9 +437,8 @@ static t_status _handle_module_get_param_name(uint8_t *payload,
 
 static t_status _handle_system_check_ready(void) {
 
-    /// TODO: Should initiate from CPU, then reply.
-    //
-    /// _respond_system_check_ready();
+    // CPU asks until we reply.
+    _respond_system_check_ready();
 
     return SUCCESS;
 }

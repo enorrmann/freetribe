@@ -16,7 +16,7 @@
 
 MEMORY
 {
-  MEM_L1_CODE : ORIGIN = 0xFFA00000, LENGTH = 0x10000
+  MEM_L1_CODE : ORIGIN = 0xFFA00000, LENGTH = 0xC000
   MEM_L1_CODE_CACHE : ORIGIN = 0xFFA10000, LENGTH = 0x4000
   MEM_L1_SCRATCH : ORIGIN = 0xFFB00000, LENGTH = 0x1000
   MEM_L1_DATA_B : ORIGIN = 0xFF900000, LENGTH = 0x8000
@@ -199,6 +199,11 @@ SECTIONS
     *(.sbss .sbss.* .gnu.linkonce.sb.*)
     *(.scommon)
   } >MEM_L1_DATA_A
+  /* Not cleared by startup code and not part of the image. */
+  .bss.l1b (NOLOAD) :
+  {
+    *(.bss.l1b)
+  } >MEM_L1_DATA_B
   .bss            :
   {
     *(.dynbss)
@@ -213,15 +218,14 @@ SECTIONS
     __bss_end = .;
   } >MEM_L1_DATA_A
 
+  /* End of memory cleared by startup code, which must not include bank B. */
+  __end = .; PROVIDE (_end = .);
   .l1.data.b           :
   {
     *(.l1.data.b .l1.data.B)
     KEEP (*(.*personality*))
   } >MEM_L1_DATA_B
 
-  . = ALIGN(32 / 8);
-  . = ALIGN(32 / 8);
-  __end = .; PROVIDE (_end = .);
   /* Stabs debugging sections.  */
   .stab          0 : { *(.stab) }
   .stabstr       0 : { *(.stabstr) }

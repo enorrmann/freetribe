@@ -52,6 +52,8 @@ under the terms of the GNU Affero General Public License as published by
 #define SPI_DATA_INT IRQ_DMA7
 #define SPI_ERROR_INT IRQ_SPI_ERR
 
+#define SPI_ERRORS (MODF | TXE | RBSY | TXCOL)
+
 /*----- Typedefs -----------------------------------------------------*/
 
 typedef struct {
@@ -69,6 +71,11 @@ typedef struct {
 /*----- Static variable definitions ----------------------------------*/
 
 static t_spi g_spi;
+
+// Master must wait, even after interrupt returns.
+static volatile bool g_spi_hold = false;
+
+static volatile uint32_t g_spi_errors = 0;
 
 /*----- Extern variable definitions ----------------------------------*/
 
@@ -105,9 +112,9 @@ void per_spi_init(void) {
 
     *pEVT11 = &_spi_isr;
 
-    int i;
+    uint32_t imask;
     // Unmask in the core event processor.
-    asm volatile("cli %0; bitset(%0, 11); sti %0; csync;" : "+d"(i));
+    asm volatile("cli %0; bitset(%0, 11); sti %0; csync;" : "=d"(imask));
     ssync();
 
     // Enable SPI.
@@ -118,8 +125,8 @@ void per_spi_init(void) {
     int j = *pSPI_RDBR;
     (void)j;
 
-    // Clear the Rx error bit (sticky - W1C).
-    *pSPI_STAT |= 0x10;
+    // Clear error bits (sticky - W1C).
+    *pSPI_STAT = SPI_ERRORS;
 
     *pPORTGIO_CLEAR = HWAIT;
 }
@@ -133,7 +140,9 @@ void per_spi_trx_int(uint8_t *tx_buffer, uint8_t *rx_buffer, uint32_t length) {
 
         g_spi.trx_length = length;
 
-        _spi_interrupt_enable(SPI_DATA_INT);
+        if (!(*pSIC_IMASK0 & SPI_DATA_INT)) {
+            _spi_interrupt_enable(SPI_DATA_INT);
+        }
     }
 }
 
@@ -154,6 +163,19 @@ void per_spi_register_callback(t_spi_event event, void (*callback)()) {
     }
 }
 
+/// Keep master waiting until per_spi_release().
+void per_spi_hold(void) { g_spi_hold = true; }
+
+void per_spi_release(void) {
+
+    g_spi_hold = false;
+    *pPORTGIO_CLEAR = HWAIT;
+    ssync();
+}
+
+/// Bytes lost, or sent before they were ready.
+uint32_t per_spi_errors(void) { return g_spi_errors; }
+
 /*----- Static function implementations ------------------------------*/
 
 static inline void _spi_interrupt_enable(uint32_t int_flags) {
@@ -172,22 +194,31 @@ __attribute__((interrupt_handler)) static void _spi_isr(void) {
 
     *pPORTGIO_SET = HWAIT;
 
+    // Response first, so that it is ready for the next byte.
+    *pSPI_TDBR = *g_spi.tx_buffer++;
     *g_spi.rx_buffer++ = *pSPI_RDBR;
 
-    *pSPI_TDBR = *g_spi.tx_buffer++;
+    if (*pSPI_STAT & (RBSY | TXE)) {
+        *pSPI_STAT = SPI_ERRORS;
+        g_spi_errors++;
+    }
 
     if (--g_spi.trx_length == 0) {
-
-        _spi_interrupt_disable(SPI_DATA_INT);
 
         if (g_spi.trx_callback != NULL) {
             g_spi.trx_callback();
         }
+
+        // Stop, unless callback started another transfer.
+        if (g_spi.trx_length == 0) {
+            _spi_interrupt_disable(SPI_DATA_INT);
+        }
     }
 
+    if (!g_spi_hold) {
+        *pPORTGIO_CLEAR = HWAIT;
+    }
     ssync();
-
-    *pPORTGIO_CLEAR = HWAIT;
 }
 
 /*----- End of file --------------------------------------------------*/

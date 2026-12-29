@@ -204,39 +204,28 @@ void per_spi_chip_format(uint8_t instance, uint8_t data_format,
 void per_spi1_tx_wait(const uint8_t *buffer, uint32_t length) {
 
     if (buffer != NULL) {
-        while (SPIIntStatus(SPI1_BASE, SPI_RECV_INT))
-            ;
+
+        // Drop anything left by previous transfers.
+        if (SPIIntStatus(SPI1_BASE, SPI_RECV_INT)) {
+            SPIDataReceive(SPI1_BASE);
+        }
 
         while (length--) {
             /// TODO: SPI ENA timeout/error?
 
+            // Boot ROM must be ready before every byte.
             while (per_gpio_get(2, 12))
                 ;
 
-            // Wait until SPI transmit buffer ready.
-            while (!SPIIntStatus(SPI1_BASE, SPI_TRANSMIT_INT))
-                ;
-            // Write byte to SPI1
             SPITransmitData1(SPI1_BASE, *buffer++);
 
-            // Wait until SPI transmit buffer ready.
-            while (!SPIIntStatus(SPI1_BASE, SPI_TRANSMIT_INT))
+            // Byte is received when its last bit has left. The transmitter is
+            // ready much earlier, HWAIT would be tested with a byte on the
+            // wire. This also leaves the receiver empty after the last byte.
+            while (!SPIIntStatus(SPI1_BASE, SPI_RECV_INT))
                 ;
 
-            while (per_gpio_get(2, 12))
-                ;
-
-            if (SPIIntStatus(SPI1_BASE, SPI_RECV_INT)) {
-                SPIDataReceive(SPI1_BASE);
-            }
-        }
-
-        // Last byte may still be on the wire. Leave the receiver empty, or
-        // the first interrupt driven transfer starts one byte out of step.
-        for (int i = 0; i < 1000; i++) {
-            if (SPIIntStatus(SPI1_BASE, SPI_RECV_INT)) {
-                SPIDataReceive(SPI1_BASE);
-            }
+            SPIDataReceive(SPI1_BASE);
         }
     }
 }

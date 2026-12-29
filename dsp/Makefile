@@ -112,10 +112,17 @@ $(LDR_HEADER): $(BUILD_DIR)/$(TARGET_BIN)
 	cd $(BUILD_DIR) && xxd -i $(TARGET_BIN) | sed 's/^unsigned char/__attribute__((aligned(4))) const unsigned char/' > bfin_ldr.h
 	mv $(BUILD_DIR)/bfin_ldr.h $@
 
-# Objects are kept when settings change, but the link must run again.
+# Link again when module changes. Objects of others are kept.
 $(BUILD_DIR)/settings: FORCE
 	mkdir -p $(BUILD_DIR)
-	echo '$(MODULE_DIR) $(CC) $(CFLAGS)' | cmp -s - $@ || echo '$(MODULE_DIR) $(CC) $(CFLAGS)' > $@
+	echo '$(MODULE_DIR)' | cmp -s - $@ || echo '$(MODULE_DIR)' > $@
+
+# Compile everything again when options change.
+$(BUILD_DIR)/options: FORCE
+	mkdir -p $(BUILD_DIR)
+	echo '$(CC) $(CFLAGS)' | cmp -s - $@ || echo '$(CC) $(CFLAGS)' > $@
+
+$(OBJS): $(BUILD_DIR)/options
 
 FORCE:
 .PHONY: FORCE all

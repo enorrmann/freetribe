@@ -50,6 +50,11 @@ under the terms of the GNU Affero General Public License as published by
 #define SPI_RX_BUF_LEN 0x200
 #define SPI_TX_BUF_LEN 0x200
 
+// Make CPU wait when this many bytes are queued, until they fall to the
+// lower limit. CPU may send one more byte after we ask it to wait.
+#define SPI_RX_HIGH (SPI_RX_BUF_LEN - 8)
+#define SPI_RX_LOW (SPI_RX_BUF_LEN / 2)
+
 /*----- Typedefs -----------------------------------------------------*/
 
 /*----- Static variable definitions ----------------------------------*/
@@ -65,7 +70,7 @@ static uint8_t g_spi_tx_rbmem[SPI_TX_BUF_LEN];
 static uint8_t g_cpu_spi_rx_byte;
 static uint8_t g_cpu_spi_tx_byte;
 
-static bool g_spi_tx_complete = true;
+static volatile bool g_rx_held = false;
 
 /*----- Extern variable definitions ----------------------------------*/
 
@@ -91,7 +96,7 @@ void dev_cpu_spi_init(void) {
                          g_spi_rx_rbmem};
 
     // Initialise MCU message ring buffers.
-    if (ring_buffer_init(&g_spi_tx_rbd, &tx_attr) ||
+    if (ring_buffer_init(&g_spi_tx_rbd, &tx_attr) == 0 &&
         ring_buffer_init(&g_spi_rx_rbd, &rx_attr) == 0) {
 
         per_spi_init();
@@ -112,7 +117,20 @@ void dev_cpu_spi_tx_enqueue(uint8_t *spi_byte) {
 
 int dev_cpu_spi_rx_dequeue(uint8_t *spi_byte) {
 
-    return ring_buffer_get(g_spi_rx_rbd, spi_byte);
+
+    int result = ring_buffer_get(g_spi_rx_rbd, spi_byte);
+
+    if (g_rx_held && ring_buffer_count(g_spi_rx_rbd) <= SPI_RX_LOW) {
+        g_rx_held = false;
+        per_spi_release();
+    }
+
+    return result;
+}
+
+/// Bytes which can be queued for CPU without losing any.
+uint32_t dev_cpu_spi_tx_free(void) {
+    return SPI_TX_BUF_LEN - 1 - ring_buffer_count(g_spi_tx_rbd);
 }
 
 /*----- Static function implementations ------------------------------*/
@@ -127,6 +145,11 @@ static void _cpu_spi_rx_enqueue(uint8_t *spi_byte) {
 
     // Overwrite on overflow?
     ring_buffer_put_force(g_spi_rx_rbd, spi_byte);
+
+    if (ring_buffer_count(g_spi_rx_rbd) >= SPI_RX_HIGH) {
+        g_rx_held = true;
+        per_spi_hold();
+    }
 }
 
 static void _cpu_spi_trx_byte(uint8_t *tx_byte, uint8_t *rx_byte) {

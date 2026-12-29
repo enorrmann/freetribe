@@ -45,6 +45,7 @@ extern "C" {
 
 #include "types.h"
 #include <stdbool.h>
+#include <stdint.h>
 
 /*----- Macros -------------------------------------------------------*/
 
@@ -55,12 +56,23 @@ extern "C" {
 
 /*----- Typedefs -----------------------------------------------------*/
 
+/// Audio interrupt statistics. Periods are in core clock cycles.
+typedef struct {
+    uint32_t blocks;     ///< Blocks received.
+    uint32_t overruns;   ///< Blocks not processed in time.
+    uint32_t slips;      ///< Interrupts lost.
+    uint32_t period;     ///< Last period.
+    uint32_t period_min; ///< Shortest period.
+    uint32_t period_max; ///< Longest period.
+} t_sport_stats;
+
 /*----- Extern variable declarations ---------------------------------*/
 
 /*----- Extern function prototypes -----------------------------------*/
 
 void sport0_init(void);
 bool sport0_block_received(void);
+void sport0_block_start(void);
 void sport0_block_processed(void);
 bool sport0_overrun(void);
 
@@ -68,6 +80,8 @@ fract32 *sport0_get_rx_buffer(void);
 fract32 *sport0_get_tx_buffer(void);
 
 uint64_t sport0_period(void);
+void sport0_get_stats(t_sport_stats *stats);
+void sport0_reset_stats(void);
 
 #ifdef __cplusplus
 }

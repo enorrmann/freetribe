@@ -66,10 +66,16 @@ under the terms of the GNU Affero General Public License as published by
     SPI_PIN_SOMI | SPI_PIN_SIMO | SPI_PIN_CLK | SPI_PIN_ENA | SPI_PIN_CS0 |    \
         SPI_PIN_CS1
 
-#define DSP_SPI_BOOT_FREQ SPI_FREQ_50_MHZ
-#define DSP_SPI_COMMAND_FREQ SPI_FREQ_50_MHZ
-// #define DSP_SPI_COMMAND_FREQ SPI_FREQ_37_5_MHZ
-// #define DSP_SPI_COMMAND_FREQ SPI_FREQ_30_MHZ
+// SPI slave clock must not exceed SCLK / 4 (BF523 data sheet, tSPICLK).
+//
+// Boot ROM runs with default PLL settings, SCLK is 24.576 * 5 / 4 = 30.72 MHz
+// and the limit is 7.68 MHz. Factory firmware also boots the DSP at 6 MHz.
+#define DSP_SPI_BOOT_FREQ SPI_FREQ_6_MHZ
+
+// Kernel sets SCLK to 129.024 MHz, the limit is 32.26 MHz.
+#ifndef DSP_SPI_COMMAND_FREQ
+#define DSP_SPI_COMMAND_FREQ SPI_FREQ_30_MHZ
+#endif
 #define DSP_SPI_CHAR_LENGTH 8
 #define DSP_SPI_ENA_TIMEOUT 0xff
 

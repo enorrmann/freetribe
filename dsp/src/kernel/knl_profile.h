@@ -66,6 +66,7 @@ typedef struct {
 /*----- Extern variable declarations ---------------------------------*/
 
 extern uint64_t g_module_cycles;
+extern uint64_t g_module_cycles_max;
 
 /*----- Extern function prototypes -----------------------------------*/
 

@@ -46,7 +46,12 @@ under the terms of the GNU Affero General Public License as published by
 
 /*----- Macros -------------------------------------------------------*/
 
-#define RDIV 0x7d6
+// SDRAM refresh: SCLK * 64 ms / rows - (tRAS + tRP)
+//                129.024 MHz * 64 ms / 8192 - (7 + 3) = 998
+//
+// 32 MB, 4 banks and 9 column bits are 8192 rows. Factory firmware uses 0x7d6,
+// calculated for 4096, which takes 128 ms to refresh all of them.
+#define RDIV 0x3e6
 
 /*----- Typedefs -----------------------------------------------------*/
 
@@ -62,8 +67,12 @@ static void _dma_error_isr(void) __attribute__((interrupt_handler));
 
 void syscfg_init(void) {
 
-    //
-    *pSYSCR |= SYSCFG_CCEN;
+    // Enable cycle counter. SYSCFG is a core register, SYSCR is not the same.
+    uint32_t syscfg;
+
+    asm volatile("%0 = SYSCFG;" : "=d"(syscfg));
+    syscfg |= SYSCFG_CCEN;
+    asm volatile("SYSCFG = %0; csync;" : : "d"(syscfg));
 }
 
 /// TODO: Can incorrect clock configuration damage processor?
@@ -130,9 +139,9 @@ void dma_init(void) {
     *pSIC_IMASK0 |= IRQ_DMA_ERR0;
     ssync();
 
-    int i;
+    uint32_t imask;
     // Unmask in the core event processor.
-    asm volatile("cli %0; bitset(%0, 7); sti %0; csync;" : "+d"(i));
+    asm volatile("cli %0; bitset(%0, 7); sti %0; csync;" : "=d"(imask));
     ssync();
 }
 

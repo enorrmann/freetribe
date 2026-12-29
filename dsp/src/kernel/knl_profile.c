@@ -51,6 +51,7 @@ under the terms of the GNU Affero General Public License as published by
 /*----- Extern variable definitions ----------------------------------*/
 
 uint64_t g_module_cycles = 0;
+uint64_t g_module_cycles_max = 0;
 
 /*----- Static function prototypes -----------------------------------*/
 

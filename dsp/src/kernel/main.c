@@ -55,26 +55,12 @@ under the terms of the GNU Affero General Public License as published by
 
 /*----- Static variable definitions ----------------------------------*/
 
-static uint32_t g_saved_imask;
 
 /*----- Extern variable definitions ----------------------------------*/
 
 /*----- Static function prototypes -----------------------------------*/
 
 /*----- Extern function implementations ------------------------------*/
-
-inline void disable_interrupts(void) {
-
-    g_saved_imask = *pIMASK;
-    *pIMASK = 0;
-    ssync();
-}
-
-inline void enable_interrupts(void) {
-
-    *pIMASK = g_saved_imask;
-    ssync();
-}
 
 int main(void) {
 
@@ -101,16 +87,17 @@ int main(void) {
 
     module_init();
 
+    // Blocks were missed during initialisation.
+    sport0_reset_stats();
+
     while (true) {
 
         if (sport0_block_received()) {
 
             start = cycles();
 
-            // disable_interrupts();
+            sport0_block_start();
 
-            /// TODO: Maybe disable interrupts while processing audio.
-            //
             module_process(sport0_get_rx_buffer(), sport0_get_tx_buffer());
 
             sport0_block_processed();
@@ -119,7 +106,9 @@ int main(void) {
 
             g_module_cycles = stop - start;
 
-            // enable_interrupts();
+            if (g_module_cycles > g_module_cycles_max) {
+                g_module_cycles_max = g_module_cycles;
+            }
         }
 
         // Process communication with CPU.

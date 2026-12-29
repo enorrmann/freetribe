@@ -38,6 +38,7 @@ under the terms of the GNU Affero General Public License as published by
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <blackfin.h>
 #include <builtins.h>
@@ -60,14 +61,15 @@ under the terms of the GNU Affero General Public License as published by
 #define SPORT_DMA_Y_MOD (DSP_BLOCK_SIZE)
 #define SPORT_DMA_Y_COUNT (-(DSP_BLOCK_SIZE - 1) * DSP_WORD_SIZE)
 
+#define SPORT_RING_LEN 3
+
+// Keep DMA away from the memory bank which holds variables of the module.
+#define DMA_BUFFER __attribute__((section(".bss.l1b"), aligned(4)))
+
 /*----- Typedefs -----------------------------------------------------*/
 
-typedef struct {
-
-} t_sport;
-
 // Large descriptor list mode.
-typedef struct {
+typedef struct t_dma_desc {
     void *next_desc;
     void *start_addr;
     uint16_t config;
@@ -81,17 +83,26 @@ typedef struct {
 /*----- Static variable definitions ----------------------------------*/
 
 // SPORT0 DMA transmit buffer
-static fract32 g_codec_tx_buffer_a[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
-static fract32 g_codec_tx_buffer_b[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
-static fract32 g_codec_tx_buffer_c[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
+DMA_BUFFER static fract32 g_codec_tx_buffer_a[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
+DMA_BUFFER static fract32 g_codec_tx_buffer_b[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
+DMA_BUFFER static fract32 g_codec_tx_buffer_c[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
 
 // SPORT0 DMA receive buffer
-static fract32 g_codec_rx_buffer_a[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
-static fract32 g_codec_rx_buffer_b[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
-static fract32 g_codec_rx_buffer_c[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
+DMA_BUFFER static fract32 g_codec_rx_buffer_a[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
+DMA_BUFFER static fract32 g_codec_rx_buffer_b[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
+DMA_BUFFER static fract32 g_codec_rx_buffer_c[DSP_CHANNEL_COUNT][DSP_BLOCK_SIZE];
 
-static bool g_sport0_block_received = false;
-static bool g_sport0_overrun = false;
+static volatile bool g_sport0_block_received = false;
+static volatile bool g_processing = false;
+
+// Buffers which module may use until next interrupt.
+static fract32 *volatile g_rx_ready = g_codec_rx_buffer_a[0];
+static fract32 *volatile g_tx_ready = g_codec_tx_buffer_c[0];
+
+// Position in ring of receive buffers.
+static uint32_t g_rx_index;
+
+static volatile t_sport_stats g_stats;
 
 static t_dma_desc g_sport0_rx_dma_a;
 static t_dma_desc g_sport0_rx_dma_b;
@@ -101,9 +112,7 @@ static t_dma_desc g_sport0_tx_dma_a;
 static t_dma_desc g_sport0_tx_dma_b;
 static t_dma_desc g_sport0_tx_dma_c;
 
-static uint64_t g_start;
-static uint64_t g_stop;
-static uint64_t g_elapsed;
+static uint32_t g_last_interrupt;
 
 /*----- Extern variable definitions ----------------------------------*/
 
@@ -115,6 +124,14 @@ static void _sport0_isr(void) __attribute__((interrupt_handler));
 /*----- Extern function implementations ------------------------------*/
 
 void sport0_init(void) {
+
+    // Startup code does not clear this section.
+    memset(g_codec_tx_buffer_a, 0, sizeof(g_codec_tx_buffer_a));
+    memset(g_codec_tx_buffer_b, 0, sizeof(g_codec_tx_buffer_b));
+    memset(g_codec_tx_buffer_c, 0, sizeof(g_codec_tx_buffer_c));
+    memset(g_codec_rx_buffer_a, 0, sizeof(g_codec_rx_buffer_a));
+    memset(g_codec_rx_buffer_b, 0, sizeof(g_codec_rx_buffer_b));
+    memset(g_codec_rx_buffer_c, 0, sizeof(g_codec_rx_buffer_c));
 
     _dma_desc_init();
 
@@ -157,9 +174,9 @@ void sport0_init(void) {
     *pSIC_IMASK0 |= IRQ_DMA3;
     ssync();
 
-    int i;
+    uint32_t imask;
     // unmask in the core event processor
-    asm volatile("cli %0; bitset(%0, 9); sti %0; csync;" : "+d"(i));
+    asm volatile("cli %0; bitset(%0, 9); sti %0; csync;" : "=d"(imask));
     ssync();
 
     // Enable SPORT0 Rx DMA.
@@ -179,44 +196,102 @@ void sport0_init(void) {
     ssync();
 }
 
-fract32 *sport0_get_rx_buffer(void) {
+/// Most recent block received from codec.
+fract32 *sport0_get_rx_buffer(void) { return g_rx_ready; }
 
-    return (fract32 *)&(((t_dma_desc *)(*pDMA3_NEXT_DESC_PTR))->start_addr)[0];
-}
-
-fract32 *sport0_get_tx_buffer(void) {
-
-    return (fract32 *)&(((t_dma_desc *)(*pDMA4_NEXT_DESC_PTR))->start_addr)[0];
-}
+/// Next block to be sent to codec. One block of time remains to fill it.
+fract32 *sport0_get_tx_buffer(void) { return g_tx_ready; }
 
 bool sport0_block_received(void) { return g_sport0_block_received; }
 
-bool sport0_overrun(void) { return g_sport0_overrun; }
+bool sport0_overrun(void) { return g_stats.overruns != 0; }
 
-void sport0_block_processed(void) { g_sport0_block_received = false; }
+/// Call before processing, so that we notice blocks which arrive meanwhile.
+void sport0_block_start(void) {
 
-uint64_t sport0_period(void) { return g_elapsed; }
+    g_processing = true;
+    g_sport0_block_received = false;
+}
+
+void sport0_block_processed(void) { g_processing = false; }
+
+/// Cycles between the last two blocks.
+uint64_t sport0_period(void) { return g_stats.period; }
+
+void sport0_get_stats(t_sport_stats *stats) {
+
+    uint32_t imask;
+
+    asm volatile("cli %0;" : "=d"(imask));
+    *stats = g_stats;
+    asm volatile("sti %0;" : : "d"(imask));
+}
+
+void sport0_reset_stats(void) {
+
+    uint32_t imask;
+
+    asm volatile("cli %0;" : "=d"(imask));
+    g_stats.blocks = 0;
+    g_stats.overruns = 0;
+    g_stats.slips = 0;
+    g_stats.period_min = 0xffffffff;
+    g_stats.period_max = 0;
+    asm volatile("sti %0;" : : "d"(imask));
+}
 
 /*----- Static function implementations ------------------------------*/
 
 __attribute__((interrupt_handler)) static void _sport0_isr(void) {
 
-    g_stop = cycles();
+    // Indexed by position in ring.
+    static fract32 *const rx_ring[SPORT_RING_LEN] = {
+        g_codec_rx_buffer_a[0], g_codec_rx_buffer_b[0], g_codec_rx_buffer_c[0]};
 
-    g_elapsed = g_stop - g_start;
+    uint32_t now = (uint32_t)cycles();
+    uint32_t period = now - g_last_interrupt;
 
-    if (g_sport0_block_received) {
-
-        g_sport0_overrun = true;
-    }
+    g_last_interrupt = now;
 
     // Clear interrupt status.
     *pDMA3_IRQ_STATUS = DMA_DONE;
-    ssync();
+
+    // DMA is still at the buffer which just completed, or has moved to the
+    // one after. Any other address means that an interrupt was lost.
+    uint32_t index = g_rx_index;
+
+    if (*pDMA3_START_ADDR == (void *)rx_ring[(index + 2) % SPORT_RING_LEN]) {
+        index = (index + 1) % SPORT_RING_LEN;
+        g_stats.slips++;
+    }
+
+    g_rx_ready = rx_ring[index];
+    g_rx_index = (index + 1) % SPORT_RING_LEN;
+
+    // Tx DMA is ahead by the length of its FIFO,
+    // so it has already moved to the block now being played.
+    g_tx_ready = ((t_dma_desc *)(*pDMA4_NEXT_DESC_PTR))->start_addr;
+
+    if (g_sport0_block_received || g_processing) {
+        g_stats.overruns++;
+    }
+
+    if (g_stats.blocks > 0) {
+        g_stats.period = period;
+
+        if (period < g_stats.period_min) {
+            g_stats.period_min = period;
+        }
+        if (period > g_stats.period_max) {
+            g_stats.period_max = period;
+        }
+    }
+    g_stats.blocks++;
 
     g_sport0_block_received = true;
 
-    g_start = cycles();
+    // Ensure interrupt is cleared before return.
+    ssync();
 }
 
 static void _dma_desc_init(void) {
