@@ -6,7 +6,10 @@
 #   make bootloader                       Standalone serial echo, on-chip RAM.
 #   make test                             Tests which run on the host.
 #   make load PORT="name"                 Send to device over TRS MIDI.
-#   make report PORT="name"               Same with diagnostics, saves report.txt.
+#   make report PORT="name"               Same with diagnostics, saves build/report.txt.
+#   make firmware                         SYSTEM.VSB: hacktribe with diagnostics.
+#   make try PORT="name"                  Same launch, without installing it.
+#   make launch PORT="name"               Run what SYSTEM.VSB installed.
 #
 # Local settings, such as toolchain location, go in config.mk (not tracked).
 
@@ -32,9 +35,12 @@ else
 BINARY ?= cpu/build/cpu.bin
 endif
 
-report: BINARY = cpu/build/release/cpu.bin
+report firmware try launch: BINARY = cpu/build/release/cpu.bin
 
-.PHONY: all dsp cpu diag bootloader test load report clean
+LAUNCHER := cpu/build/launcher.bin
+LOAD = $(PYTHON) tools/load.py --hacktribe "$(HACKTRIBE)" --in "$(PORT)" --out "$(PORT_OUT)"
+
+.PHONY: all dsp cpu diag launcher bootloader test load report firmware try launch clean
 
 all: cpu
 
@@ -44,8 +50,11 @@ dsp:
 cpu: dsp
 	$(MAKE) -C cpu
 
-diag:
+diag: launcher
 	$(MAKE) all APP=diag MODULE=default RELEASE=1
+
+launcher:
+	$(MAKE) -C cpu launcher
 
 bootloader:
 	$(MAKE) -C cpu BOOT=1
@@ -54,10 +63,20 @@ test:
 	$(MAKE) -C test
 
 load:
-	$(PYTHON) tools/load.py --hacktribe "$(HACKTRIBE)" --in "$(PORT)" --out "$(PORT_OUT)" $(BINARY)
+	$(LOAD) $(BINARY)
 
 report:
-	$(PYTHON) tools/load.py --hacktribe "$(HACKTRIBE)" --in "$(PORT)" --out "$(PORT_OUT)" --report report.txt $(BINARY)
+	$(LOAD) --report build/report.txt $(BINARY)
+
+# None of these builds anything, run `make diag` before.
+firmware:
+	$(PYTHON) tools/package.py --hacktribe "$(HACKTRIBE)" --launcher $(LAUNCHER) $(BINARY) build/SYSTEM.VSB
+
+try:
+	$(LOAD) --launcher $(LAUNCHER) --report build/report-try.txt $(BINARY)
+
+launch:
+	$(LOAD) --installed --launcher $(LAUNCHER) --report build/report-installed.txt $(BINARY)
 
 clean:
 	$(MAKE) -C dsp clean

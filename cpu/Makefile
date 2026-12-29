@@ -197,6 +197,18 @@ $(BUILD_DIR)/%.cpp.o: %.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
 
 
+# Starts a program from hacktribe, see tools/package.py. Address is that of a
+# part of the firmware that hacktribe does not use.
+LAUNCHER_ADDRESS := 0xC01A2100
+
+.PHONY: launcher
+launcher: ./build/launcher.bin
+
+./build/launcher.bin: ./launcher/launcher.S
+	mkdir -p ./build
+	$(CC) -mcpu=arm926ej-s -nostdlib -Wl,-Ttext=$(LAUNCHER_ADDRESS),-e,start,--build-id=none $< -o ./build/launcher.elf
+	$(BIN) -O binary ./build/launcher.elf $@
+
 .PHONY: clean
 clean:
 	rm -rf $(BUILD_DIR)

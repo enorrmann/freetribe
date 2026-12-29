@@ -26,11 +26,15 @@ reference:
 	docker run --rm --network none -v "$(CURDIR)/..":/src:ro -v "$(OUT)":/out -v "$(abspath $(FREERTOS))":/freertos:ro --entrypoint bash $(IMAGE) /src/test/reference/build.sh
 	$(PYTHON) $(CURDIR)/test_rtos.py $(OUT)
 
-# Diagnostic firmware from start to end, about a minute.
+# Diagnostic firmware from start to end, on its own and from hacktribe, and the
+# tools that install it. Needs hacktribe next to this repository.
 diag:
-	mkdir -p $(OUT)
-	docker run --rm --network none -v "$(CURDIR)/..":/src:ro -v "$(OUT)":/out --entrypoint bash $(IMAGE) /src/test/diag.sh
-	$(PYTHON) $(CURDIR)/test_diag.py $(OUT)
+	mkdir -p $(OUT)/diag0 $(OUT)/diag1
+	for r in 0 1; do docker run --rm --network none -v "$(CURDIR)/..":/src:ro -v "$(OUT)/diag$$r":/out --entrypoint bash $(IMAGE) /src/test/diag.sh $$r & p="$$p $$!"; done; for i in $$p; do wait $$i || exit 1; done
+	run() { $(PYTHON) $(CURDIR)/$$1 $(OUT)/$$2 $$3 > $(OUT)/$$1$$3.log 2>&1 || { tail -5 $(OUT)/$$1$$3.log; exit 1; }; }; \
+	run test_load.py diag1 & p="$$p $$!"; run test_launch.py diag1 & p="$$p $$!"; \
+	run test_diag.py diag0 & p="$$p $$!"; run test_diag.py diag0 copy & p="$$p $$!"; \
+	for i in $$p; do wait $$i || exit 1; done; echo ok
 
 clean:
 	rm -rf $(OUT)

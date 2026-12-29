@@ -545,6 +545,36 @@ Problemas, leyendo el código:
 | La detección del tipo de archivo está comentada | `firmware.c` | Usa datos sin inicializar, y un `.VSB` se carga con su cabecera |
 
 
+### 7.3 Nuestro programa dentro de hacktribe
+
+`make firmware` arma `build/SYSTEM.VSB`: hacktribe `dev` sin un solo byte cambiado, salvo la
+zona vacía de `0xC01A2100`, donde van el lanzador (`cpu/launcher`) y un programa.
+
+- **El arranque es el de siempre.** Lo nuestro corre sólo si se lo pide con el comando
+  `0x57`. Si se cuelga, apagar y prender alcanza para volver a hacktribe.
+- El lanzador controla primero el CRC del programa. Si está mal, vuelve a hacktribe sin
+  haber cambiado nada.
+- Después no hay vuelta: corta interrupciones y DMA, baja la caché a memoria, copia el
+  programa a `0xC0000000` y deja MMU, cachés y vectores igual que el cargador SysEx.
+- `tools/package.py` exige que la imagen base sea la que describe el repo de hacktribe, y
+  compara el resultado byte a byte.
+
+| Comando | Qué hace | Escribe la flash |
+|---|---|---|
+| `make diag` | Compila el diagnóstico y el lanzador | No |
+| `make try PORT=...` | Pone lo mismo en esa zona de la **RAM** y lo lanza | No |
+| `make firmware` | Arma `build/SYSTEM.VSB` | No, se instala aparte |
+| `make launch PORT=...` | Lanza lo que quedó instalado | No |
+
+La primera vez, el diagnóstico copia toda la flash a `FLASH.BIN` en la tarjeta y la relee
+para controlarla. Si el archivo ya existe no lo toca: cuenta los bytes que cambiaron desde
+entonces en el sector de arranque, el firmware y los datos.
+
+`make -C test diag` prueba todo en el emulador, desde el código de hacktribe que atiende
+`0x57`. El emulador no modela las cachés: esa parte sólo se confirma en el equipo.
+
+`build/SYSTEM.VSB` contiene firmware de Korg, no es para publicar.
+
 ## 8. Kernel de Freetribe
 
 ### 8.1 Capas
@@ -710,10 +740,10 @@ El firmware de diagnóstico (`cpu/src/apps/diag`) mide casi todo lo de la lista:
 
 ```
 make diag                  # compila, optimizado
-make report PORT="puerto"  # lo manda por MIDI TRS y guarda report.txt
+make report PORT="puerto"  # lo manda por MIDI TRS y guarda build/report.txt
 ```
 
-- Corre en RAM con hacktribe (rama `dev`). No escribe la flash, sólo lee su identificador.
+- Corre en RAM con hacktribe (rama `dev`). No escribe la flash: la lee para copiarla a la tarjeta.
 - El resultado sale en la pantalla, por MIDI y en `DIAG.TXT` en la tarjeta. Las líneas con
   `!` son errores. Tarda unos 15 segundos y toca un tono de un segundo.
 - Escribe un archivo de 4 MB en la tarjeta y después lo borra.

@@ -6,5 +6,8 @@ cd "$T"
 rm -rf cpu/build dsp/build config.mk
 make -s -j8 APP=diag MODULE=default RELEASE=${1:-1} > /out/diag.log 2>&1 || { tail -40 /out/diag.log; exit 1; }
 cp "$(find cpu/build -name cpu.elf | head -1)" /out/diag.elf
+make -s -C cpu launcher
+cp cpu/build/launcher.bin /out/
+cp "$(find cpu/build -name cpu.bin | head -1)" /out/diag.bin
 cp "$(find dsp/build -name '*.ldr' | head -1)" /out/diag.ldr
 chmod a+rw /out/*

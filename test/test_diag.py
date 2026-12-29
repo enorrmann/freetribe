@@ -1,11 +1,12 @@
 """Diagnostic firmware from start to end. Speeds are not those of the device."""
 
+import random
 import sys
 import tempfile
 
 from emu.flash import Flash
 from test_boot import boot
-from test_kernel import _disk, _image, _put
+from test_kernel import _disk, _image, _insert, _put
 
 
 def messages(m):
@@ -14,14 +15,82 @@ def messages(m):
     return "".join(x[1:].decode() for x in parts[:-1] if x[:1] == b"\xf0")
 
 
+def check(text):
+    lines = text.splitlines()
+    # Emulator executes one instruction in each cycle.
+    bad = [x for x in lines if x[:1] == "!" and "Clock" not in x]
+    assert not bad, bad
+    assert max(map(len, lines)) <= 21, max(lines, key=len)
+    assert lines[-1].startswith("Errors: "), lines[-1]
+
+
+def test_copy(out):
+    """Copy of the flash that is wrong, or that is there already."""
+    m = boot(out + "/diag.elf", out + "/diag.ldr")
+    m.flash = f = Flash(m)
+    f.data[:0x40000] = random.Random(1).randbytes(0x40000)
+    f.data[:4] = b"TIPA"
+    assert m.run(3000, lambda: m.dsp.running)
+    m.run(50)
+    size = m.sym("g_flash_size")
+    m.w32(m.sym("g_diag_copy_limit"), 0x40000)
+
+    def run():
+        n = len(messages(m))
+        m.w32(size, 0x800000)
+        m.call("_backup", ms=20_000)
+        m.run(100)
+        return messages(m)[n:]
+
+    with tempfile.TemporaryDirectory() as d:
+        assert "No card" in run()
+        _insert(m, _disk(d, 32, "16", "8"))
+
+        # Flash gives something else the second time.
+        old, count = f.byte, [0]
+
+        def byte(*a):
+            count[0] += 1
+            r = old(*a)
+            return r ^ 1 if count[0] == 0x60000 and r is not None else r
+
+        m.spi1.slaves[0] = byte
+        assert "!Not saved" in run() and count[0] > 0x60000
+        m.spi1.slaves[0] = old
+        names = [e[0] for e in _image(d, m.sd.card).entries()]
+        assert not {"FLASH.BIN", "FLASH.NEW"} & set(names), names
+
+        assert "Saved FLASH.BIN" in run()
+        copy = bytes(f.data[:0x40000])
+        assert _image(d, m.sd.card).read("FLASH.BIN") == copy
+
+        # Same as after an update.
+        for i in (0x20000, 0x20001, 0x3FFFF):
+            f.data[i] ^= 0xFF
+        text = run()
+        assert "Boot     0" in text and "Firmware 3" in text and "Data     0" in text and "!" not in text, text
+        f.data[0x1FFFF] ^= 0xFF
+        assert "!Boot     1" in run()
+        assert _image(d, m.sd.card).read("FLASH.BIN") == copy, "copy was changed"
+
+        # Of another size, it is not replaced.
+        m.w32(m.sym("g_diag_copy_limit"), 0x60000)
+        assert "!Bad FLASH.BIN" in run()
+        assert _image(d, m.sd.card).read("FLASH.BIN") == copy
+    assert not f.erased and not f.errors
+
+
 def main():
     m = boot(sys.argv[1] + "/diag.elf", sys.argv[1] + "/diag.ldr")
     m.flash = Flash(m)
+    m.flash.data[:4] = b"TIPA"
     m.dsp.profile = 172032
     done = m.sym("g_diag_finished")
     with tempfile.TemporaryDirectory() as d:
         _put(m, _disk(d, 32, "16", "8"))
         shown = 0
+        m.run(20)
+        m.w32(m.sym("g_diag_copy_limit"), 0x40000)
         while not m.u32(done):
             # As it goes, to see where it stops.
             assert not m.run(100, lambda: m.u32(done)) or m.u32(done)
@@ -33,15 +102,13 @@ def main():
         text = _image(d, m.sd.card).read("DIAG.TXT").decode()
     sent = messages(m)
     print(sent[shown:])
-    lines = text.splitlines()
     assert text in sent, "text by MIDI is not the same"
-    # Emulator executes one instruction in each cycle.
-    bad = [x for x in lines if x[:1] == "!" and "Clock" not in x]
-    assert not bad, bad
-    assert max(map(len, lines)) <= 21, max(lines, key=len)
+    check(text)
     errors = m.usb.errors + m.host.errors + m.sd.errors + m.spi1.errors + m.flash.errors
     assert not errors, errors[:4]
     print("ok")
 
 
-main()
+if __name__ == "__main__":
+    # The second needs functions that the optimised build does not have.
+    main() if len(sys.argv) < 3 else test_copy(sys.argv[1])

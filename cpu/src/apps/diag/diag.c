@@ -40,7 +40,8 @@ under the terms of the GNU Affero General Public License as published by
  * computer, and changes of unknown pins are added to the text. Any button
  * saves it again.
  *
- * Nothing is written outside of the card. Flash is only identified.
+ * Nothing is written outside of the card. Flash is only read: the first time
+ * all of it is copied to `FLASH.BIN`, after that it is compared with the copy.
  */
 
 /*----- Includes -----------------------------------------------------*/

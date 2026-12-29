@@ -91,6 +91,17 @@ under the terms of the GNU Affero General Public License as published by
 // Firmware of Korg uses almost 8 MB. Last byte of the identifier is the size.
 #define FLASH_SIZE_MIN 23
 
+// Never written again once it is complete.
+#define BACKUP_FILE "FLASH.BIN"
+#define BACKUP_PART "FLASH.NEW"
+
+// Boot sector, then the firmware, then its data.
+#define FLASH_FIRMWARE 0x20000
+#define FLASH_DATA 0x220000
+
+// First word of a boot sector that the processor accepts.
+#define BOOT_MAGIC 0x41504954
+
 #define REGISTER(address) ((uint32_t)HWREG(address))
 
 #define PLL(n, offset) REGISTER(SOC_PLLC_##n##_REGS + (offset))
@@ -124,10 +135,14 @@ static void _dsp_sdram(void);
 static void _audio(void);
 static void _flash(void);
 static void _card(void);
+static void _backup_notice(void);
+static void _backup(void);
 static void _scheduler(void);
 static void _usb(void);
 
 static void _run(uint32_t ms);
+static t_status _backup_write(void);
+static t_status _backup_compare(const char *path, uint32_t changes[3]);
 static uint32_t _spin(uint32_t loops);
 static uint32_t _speed(uint32_t bytes, uint32_t counts);
 static uint32_t _divider(uint32_t value);
@@ -146,7 +161,7 @@ static void _switch_task(void *parameters);
 
 static void (*const g_measures[])(void) = {
     _cpu,   _registers, _memory, _dsp,       _ipc, _dsp_sdram,
-    _audio, _flash,     _card,   _scheduler, _usb,
+    _audio, _flash,     _card,   _backup_notice, _backup, _scheduler, _usb,
 };
 
 static uint32_t g_next = 0;
@@ -175,8 +190,15 @@ static uint32_t g_cycles;
 
 static volatile uint32_t g_switches;
 
+static uint32_t g_flash_size;
+
 static t_usb_audio_status g_usb;
 static t_delay_state g_watch;
+
+/*----- Extern variable definitions ----------------------------------*/
+
+/// Bytes of each copy. Tests make it smaller, the emulator is slow.
+volatile uint32_t g_diag_copy_limit = 0xffffffff;
 
 /*----- Extern function implementations ------------------------------*/
 
@@ -529,7 +551,8 @@ static void _flash(void) {
     report_check(good, "ID %06lx", id);
 
     if (good) {
-        report("Size %lu MB", (1UL << size) >> 20);
+        g_flash_size = 1UL << size;
+        report("Size %lu MB", g_flash_size >> 20);
     }
 }
 
@@ -538,6 +561,8 @@ static void _card(void) {
     t_sd_info info;
     uint32_t length;
     uint32_t count;
+    uint32_t size =
+        g_diag_copy_limit < FILE_SIZE ? g_diag_copy_limit : FILE_SIZE;
 
     report("-- SD card");
 
@@ -546,26 +571,26 @@ static void _card(void) {
         return;
     }
 
-    _fill(g_file, FILE_SIZE, 77);
+    _fill(g_file, size, 77);
 
     // Too long for the timer of delays.
     count = systick_get();
-    t_status status = svc_storage_save(FILE_NAME, g_file, FILE_SIZE);
+    t_status status = svc_storage_save(FILE_NAME, g_file, size);
     count = systick_get() - count;
 
     report_check(status == SUCCESS, "Write %lu KB/s",
-                 FILE_SIZE / 1024 * 1000 / (count + 1));
+                 size / 1024 * 1000 / (count + 1));
 
-    memset(g_file, 0, FILE_SIZE);
+    memset(g_file, 0, size);
 
     count = systick_get();
-    status = svc_storage_load(FILE_NAME, g_file, FILE_SIZE, &length);
+    status = svc_storage_load(FILE_NAME, g_file, size, &length);
     count = systick_get() - count;
 
     report_check(status == SUCCESS, "Read  %lu KB/s",
-                 FILE_SIZE / 1024 * 1000 / (count + 1));
+                 size / 1024 * 1000 / (count + 1));
 
-    uint32_t errors = _compare(g_file, FILE_SIZE, 77);
+    uint32_t errors = _compare(g_file, size, 77);
     report_check(errors == 0, "Errors %lu", errors);
 
     f_unlink(FILE_NAME);
@@ -577,6 +602,141 @@ static void _card(void) {
     report_check(info.retries == 0 && info.slowdowns == 0,
                  "Retries %lu slower %lu", info.retries, info.slowdowns);
     report("BSYDNE seen %lu", per_mmcsd_busy_events());
+}
+
+/// On the screen before the copy, which takes several seconds.
+static void _backup_notice(void) {
+
+    report("-- Flash backup");
+    report("Reading, please wait");
+}
+
+/// Copy the whole flash to the card. If there is a copy, compare with it.
+static void _backup(void) {
+
+    uint32_t changes[3] = {0};
+    uint32_t magic = 0;
+
+    if (g_flash_size > g_diag_copy_limit) {
+        g_flash_size = g_diag_copy_limit;
+    }
+
+    if (g_flash_size == 0 || !svc_storage_ready()) {
+        report(g_flash_size ? "No card" : "Unknown flash");
+        return;
+    }
+
+    if (flash_read(0, (uint8_t *)&magic, sizeof(magic)) != SUCCESS) {
+        magic = 0;
+    }
+    report_check(magic == BOOT_MAGIC, "Boot sector %08lx", magic);
+
+    int64_t size = svc_storage_size(BACKUP_FILE);
+
+    if (size < 0) {
+
+        uint32_t count = systick_get();
+        t_status status = _backup_write();
+        count = systick_get() - count;
+
+        // Reads both again, so an error in any of them is seen.
+        if (status == SUCCESS) {
+            status = _backup_compare(BACKUP_PART, changes);
+        }
+
+        if (status == SUCCESS && !(changes[0] | changes[1] | changes[2]) &&
+            f_rename(BACKUP_PART, BACKUP_FILE) == FR_OK) {
+
+            report("Saved " BACKUP_FILE);
+            report("Copy  %lu KB/s", g_flash_size / 1024 * 1000 / (count + 1));
+
+        } else {
+            f_unlink(BACKUP_PART);
+            report_check(false, "Not saved");
+        }
+        return;
+    }
+
+    if (size != g_flash_size ||
+        _backup_compare(BACKUP_FILE, changes) != SUCCESS) {
+        report_check(false, "Bad " BACKUP_FILE);
+        return;
+    }
+
+    report("Bytes changed since");
+    report("the copy:");
+    report_check(changes[0] == 0, "Boot     %lu", changes[0]);
+    report("Firmware %lu", changes[1]);
+    report("Data     %lu", changes[2]);
+}
+
+static t_status _backup_write(void) {
+
+    static FIL file;
+
+    t_status status = SUCCESS;
+    UINT done;
+
+    if (f_open(&file, BACKUP_PART, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
+        return ERROR;
+    }
+
+    for (uint32_t a = 0; a < g_flash_size && status == SUCCESS;
+         a += BUFFER_SIZE) {
+
+        if (flash_read(a, (uint8_t *)g_a, BUFFER_SIZE) != SUCCESS ||
+            f_write(&file, g_a, BUFFER_SIZE, &done) != FR_OK ||
+            done != BUFFER_SIZE) {
+            status = ERROR;
+        }
+    }
+
+    if (f_close(&file) != FR_OK) {
+        status = ERROR;
+    }
+
+    return status;
+}
+
+/// Count different bytes of boot sector, firmware and data.
+static t_status _backup_compare(const char *path, uint32_t changes[3]) {
+
+    static FIL file;
+
+    t_status status = SUCCESS;
+    UINT done;
+
+    if (f_open(&file, path, FA_READ) != FR_OK) {
+        return ERROR;
+    }
+
+    for (uint32_t a = 0; a < g_flash_size && status == SUCCESS;
+         a += BUFFER_SIZE) {
+
+        const uint8_t *x = (const uint8_t *)g_a;
+        const uint8_t *y = (const uint8_t *)g_b;
+
+        uint32_t *count = &changes[a < FLASH_FIRMWARE ? 0
+                                   : a < FLASH_DATA   ? 1
+                                                      : 2];
+
+        if (f_read(&file, g_a, BUFFER_SIZE, &done) != FR_OK ||
+            done != BUFFER_SIZE ||
+            flash_read(a, (uint8_t *)g_b, BUFFER_SIZE) != SUCCESS) {
+            status = ERROR;
+            break;
+        }
+
+        if (memcmp(x, y, BUFFER_SIZE) != 0) {
+            for (uint32_t i = 0; i < BUFFER_SIZE; i++) {
+                *count += x[i] != y[i];
+            }
+        }
+    }
+
+    f_close(&file);
+
+    return status;
 }
 
 static void _scheduler(void) {
