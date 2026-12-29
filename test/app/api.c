@@ -34,6 +34,7 @@ uint32_t rtos_tasks(void), rtos_time(void), rtos_context(void);
 uint32_t rtos_mutex(void), rtos_lists(void), rtos_stress(uint32_t ms);
 uint32_t rtos_mutex_chain(void), rtos_overflow(void), rtos_sections(void);
 uint32_t rtos_cost(void), rtos_load(void);
+uint32_t rtos_files(const char *play, const char *record, uint32_t ms);
 
 volatile uint32_t g_copies;
 volatile t_status g_copy_status;
@@ -86,7 +87,7 @@ __attribute__((used)) void *const g_test_api[] = {
     svc_audio_file_record_lost, test_run,
     vTaskStartScheduler, rtos_random, rtos_tasks, rtos_time, rtos_context,
     rtos_mutex, rtos_lists, rtos_stress, rtos_mutex_chain, rtos_overflow,
-    rtos_sections, rtos_cost, rtos_load,
+    rtos_sections, rtos_cost, rtos_load, rtos_files,
     g_test_streams, (void *)&g_test_stream_size,
 };
 

@@ -509,8 +509,26 @@ compila con el FreeRTOS original y los dos registros tienen que ser idénticos.
 `make -C test reference FREERTOS=carpeta` los vuelve a generar. Aparte hay pruebas de
 tiempo, de registros y de carga con interrupciones en cualquier instrucción.
 
-Las funciones de los servicios no están pensadas para llamarse desde varias tareas a la
-vez, salvo que se diga lo contrario.
+**Servicios y tareas.** Los servicios llegan al scheduler por los ganchos de
+`knl_sched.h` (`knl_lock`, `knl_wait`, `knl_suspend`), que no hacen nada si no hay tareas.
+
+- Se pueden usar desde varias tareas a la vez: `svc_storage`, FatFs (`f_*`),
+  `dev_sd`, `svc_audio_file`, `svc_audio_link`, los mensajes al DSP y MIDI, y los LED.
+  Cada `t_stream` es de una sola tarea.
+- Quien espera a la tarjeta duerme, y la CPU queda para las demás. Lo despierta la
+  interrupción que termina la transferencia.
+- Lo que se anota con `svc_background_add` pasa a una tarea propia, `services`, con
+  prioridad 15 (`configSERVICE_TASK_PRIORITY`). Así la reproducción y la grabación no
+  dependen del bucle principal. Una tarea que calcula audio con plazos más cortos
+  debe tener más prioridad que esa; el resto, menos.
+- El panel, MIDI, la pantalla y las respuestas del DSP se siguen atendiendo en el bucle
+  principal, y ahí se llaman las funciones de la aplicación. Si otras tareas no le dejan
+  CPU, eso se detiene. El enlace de audio también necesita que corra una vez, para abrirse.
+- Una tarea que abre archivos necesita una pila de 768 palabras o más: FatFs usa hasta
+  700 bytes en una función. `printf` no se puede usar desde dos tareas a la vez.
+
+Opciones: un archivo `app_rtos_config.h` en la carpeta de la aplicación cambia cualquiera
+de `FreeRTOSConfig.h`.
 
 ## 9. Errores encontrados
 

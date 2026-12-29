@@ -44,6 +44,8 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "diskio.h"
 
+#include "knl_sched.h"
+
 #include "dev_sd.h"
 
 #include "svc_background.h"
@@ -65,9 +67,17 @@ static FIL g_file;
 
 static bool g_mounted = false;
 
+// One for this service, others for FatFs.
+static t_knl_lock g_lock;
+static t_knl_lock g_volume_locks[FF_VOLUMES + 1];
+
 /*----- Extern variable definitions ----------------------------------*/
 
 /*----- Static function prototypes -----------------------------------*/
+
+static t_status _load(const char *path, void *buffer, uint32_t size,
+                      uint32_t *length);
+static t_status _save(const char *path, const void *buffer, uint32_t length);
 
 /*----- Extern function implementations ------------------------------*/
 
@@ -77,10 +87,14 @@ t_status svc_storage_mount(void) {
         return ERROR;
     }
 
+    knl_lock(&g_lock);
+
     // Forget the previous card, then read the new one.
     f_mount(NULL, "", 0);
 
     g_mounted = f_mount(&g_fatfs, "", 1) == FR_OK;
+
+    knl_unlock(&g_lock);
 
     return g_mounted ? SUCCESS : ERROR;
 }
@@ -101,67 +115,36 @@ int64_t svc_storage_size(const char *path) {
 t_status svc_storage_load(const char *path, void *buffer, uint32_t size,
                           uint32_t *length) {
 
-    UINT done = 0;
+    knl_lock(&g_lock);
+    t_status status = _load(path, buffer, size, length);
+    knl_unlock(&g_lock);
 
-    if (f_open(&g_file, path, FA_READ) != FR_OK) {
-        return ERROR;
-    }
-
-    uint32_t file_size = f_size(&g_file);
-
-    bool complete = file_size <= size &&
-                    f_read(&g_file, buffer, file_size, &done) == FR_OK &&
-                    done == file_size;
-
-    f_close(&g_file);
-
-    if (length != NULL) {
-        *length = done;
-    }
-
-    return complete ? SUCCESS : ERROR;
+    return status;
 }
 
 t_status svc_storage_save(const char *path, const void *buffer,
                           uint32_t length) {
 
-    static char temp[PATH_LENGTH + sizeof(TEMP_SUFFIX)];
+    knl_lock(&g_lock);
+    t_status status = _save(path, buffer, length);
+    knl_unlock(&g_lock);
 
-    UINT done = 0;
-
-    if (strlen(path) > PATH_LENGTH) {
-        return ERROR;
-    }
-
-    strcpy(temp, path);
-    strcat(temp, TEMP_SUFFIX);
-
-    if (f_open(&g_file, temp, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
-        return ERROR;
-    }
-
-    bool complete = f_write(&g_file, buffer, length, &done) == FR_OK &&
-                    done == length;
-
-    complete = f_close(&g_file) == FR_OK && complete;
-
-    if (!complete) {
-        f_unlink(temp);
-        return ERROR;
-    }
-
-    // Until here a power failure leaves the old file as it was.
-    FRESULT removed = f_unlink(path);
-
-    if ((removed != FR_OK && removed != FR_NO_FILE) ||
-        f_rename(temp, path) != FR_OK) {
-        return ERROR;
-    }
-
-    return SUCCESS;
+    return status;
 }
 
 /*----- Functions required by FatFs ----------------------------------*/
+
+int ff_mutex_create(int volume) { return 1; }
+
+void ff_mutex_delete(int volume) {}
+
+int ff_mutex_take(int volume) {
+
+    knl_lock(&g_volume_locks[volume]);
+    return 1;
+}
+
+void ff_mutex_give(int volume) { knl_unlock(&g_volume_locks[volume]); }
 
 DSTATUS disk_status(BYTE drive) {
 
@@ -228,5 +211,67 @@ DRESULT disk_ioctl(BYTE drive, BYTE command, void *buffer) {
 }
 
 /*----- Static function implementations ------------------------------*/
+
+static t_status _load(const char *path, void *buffer, uint32_t size,
+                      uint32_t *length) {
+
+    UINT done = 0;
+
+    if (f_open(&g_file, path, FA_READ) != FR_OK) {
+        return ERROR;
+    }
+
+    uint32_t file_size = f_size(&g_file);
+
+    bool complete = file_size <= size &&
+                    f_read(&g_file, buffer, file_size, &done) == FR_OK &&
+                    done == file_size;
+
+    f_close(&g_file);
+
+    if (length != NULL) {
+        *length = done;
+    }
+
+    return complete ? SUCCESS : ERROR;
+}
+
+static t_status _save(const char *path, const void *buffer, uint32_t length) {
+
+    static char temp[PATH_LENGTH + sizeof(TEMP_SUFFIX)];
+
+    UINT done = 0;
+
+    if (strlen(path) > PATH_LENGTH) {
+        return ERROR;
+    }
+
+    strcpy(temp, path);
+    strcat(temp, TEMP_SUFFIX);
+
+    if (f_open(&g_file, temp, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
+        return ERROR;
+    }
+
+    bool complete = f_write(&g_file, buffer, length, &done) == FR_OK &&
+                    done == length;
+
+    complete = f_close(&g_file) == FR_OK && complete;
+
+    if (!complete) {
+        f_unlink(temp);
+        return ERROR;
+    }
+
+    // Until here a power failure leaves the old file as it was.
+    FRESULT removed = f_unlink(path);
+
+    if ((removed != FR_OK && removed != FR_NO_FILE) ||
+        f_rename(temp, path) != FR_OK) {
+        return ERROR;
+    }
+
+    return SUCCESS;
+}
 
 /*----- End of file --------------------------------------------------*/

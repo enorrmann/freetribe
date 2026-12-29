@@ -2,6 +2,7 @@
 
 import os
 import random
+import struct
 import sys
 import traceback
 
@@ -727,18 +728,69 @@ def test_rtos_services(m):
     """Other tasks run at the same time, nothing changes for the kernel."""
     m.call("rtos_load")
     load = m.u32(m.sym("g_load"))
-    for f in (test_flash_dsp, test_sd, test_storage, test_audio_file):
+    for f in (test_flash_dsp, test_sd, test_storage, test_audio_file,
+              test_audio_limits, test_sd_errors, test_stream_removed):
         copy = os.fork()
         if not copy:
             code = 1
             try:
                 f(m)
                 assert m.u32(m.sym("g_load")) > load + 100
+                stack = m.mem(m.sym("g_service_stack"), 1600)
+                assert stack == struct.pack("<I", 0xDEADC0DE) * 400 or not any(stack)
                 code = 0
             except BaseException:
                 traceback.print_exc()
             os._exit(code)
         assert os.waitstatus_to_exitcode(os.waitpid(copy, 0)[1]) == 0, f
+
+
+def test_rtos_files(m):
+    """Several tasks with files, while two of them are played and recorded."""
+    import tempfile
+
+    n = 60_000
+    with tempfile.TemporaryDirectory() as d:
+        a = _Audio(m, d, [("LONG    WAV", _wav(24, 2, n, _tone))])
+        a.card.access_us = lambda k: 40_000 if k % 40 == 39 else 150
+        m.link.played, m.link.gaps = [], 0
+        start = len(m.dsp.messages)
+        names = m.sym(BUF) + 0x70000
+        m.uc.mem_write(names, b"long.wav\0\0\0\0rec.wav\0")
+        r = m.call("rtos_files", names, names + 12, 600, ms=20_000)
+        assert r == 0, f"line {r}"
+        turns, free = m.u32(m.sym("g_file_turns")), m.u32(m.sym("g_service_stack_free"))
+        print(f"           {turns} files saved and read, {free} words of stack "
+              "never used by the services", flush=True)
+        assert turns > 20 and free > 300
+        assert not m.link.gaps, m.link.gaps
+        assert m.call("svc_audio_file_record_lost") == 0
+        frames = m.call("svc_audio_file_record_position")
+        assert frames > 27_000, frames
+
+        # It was played twice, and stopped.
+        tone = [tuple(v & -1 << 8 for v in _tone(j)) for j in range(n)]
+        again = m.link.played.index(tone[0], 1)
+        assert again > 13_000 and len(m.link.played) - again > 13_000
+        assert m.link.played[:again] == tone[:again]
+        assert m.link.played[again:] == tone[: len(m.link.played) - again]
+
+        image = _image(d, a.card)  # Also checks the file system.
+        rec = image.read("rec.wav")
+        first = next(j for j in range(m.link.sent) if _tone(j)[0] & -256 ==
+                     int.from_bytes(b"\0" + rec[44:47], "little", signed=True))
+        assert rec == _wav(24, 2, frames, lambda j: _tone(first + j))
+
+        m.call("test_run", 20)
+        sent = {0: [], 1: []}
+        for kind, what, data in m.dsp.messages[start:]:
+            if len(data) == 8:
+                module, index, value = struct.unpack("<HHI", data)
+                assert value == (index * 0x01010101 + module) & 0xFFFFFFFF
+                sent[module].append(index)
+        assert sum(map(len, sent.values())) == turns, sent
+        assert all(x == list(range(len(x))) for x in sent.values())
+        a.check()
 
 
 def test_rtos_app(m):

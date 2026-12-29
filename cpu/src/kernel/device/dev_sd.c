@@ -53,6 +53,8 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "per_mmcsd.h"
 
+#include "knl_sched.h"
+
 #include "dev_sd.h"
 
 #include "svc_delay.h"
@@ -153,6 +155,10 @@ static uint32_t g_attempts;
 // Card only finishes a write after it is told to stop.
 static bool g_early_stop;
 
+// More than one task can use the card.
+static t_knl_lock g_lock;
+static t_knl_lock g_bounce_lock;
+
 // Changes with each step, to know if it is stuck.
 static volatile uint32_t g_steps;
 
@@ -160,6 +166,9 @@ static volatile uint32_t g_steps;
 
 /*----- Static function prototypes -----------------------------------*/
 
+static t_status _init(void);
+static void _task(void);
+static void _wake(void *event, t_status status);
 static t_mmcsd_status _app_command(uint8_t index, uint32_t argument,
                                    t_mmcsd_response type, uint32_t *response);
 static t_status _identify(void);
@@ -168,6 +177,8 @@ static void _high_speed(void);
 static t_status _wait_transfer_state(void);
 static t_status _transfer(uint32_t block, void *buffer, uint32_t count,
                           bool write);
+static t_status _transfer_parts(uint32_t block, uint8_t *p, uint32_t count,
+                                bool write, bool direct);
 static void _start_next(void);
 static void _start_request(void);
 static void _start_data(void);
@@ -181,6 +192,15 @@ static void _slow_down(void);
 /*----- Extern function implementations ------------------------------*/
 
 t_status dev_sd_init(void) {
+
+    knl_lock(&g_lock);
+    t_status status = _init();
+    knl_unlock(&g_lock);
+
+    return status;
+}
+
+static t_status _init(void) {
 
     g_ready = false;
 
@@ -286,11 +306,20 @@ t_status dev_sd_submit(t_sd_request *request) {
 
 void dev_sd_task(void) {
 
+    if (g_state != STATE_IDLE) {
+        knl_lock(&g_lock);
+        _task();
+        knl_unlock(&g_lock);
+    }
+}
+
+static void _task(void) {
+
     static t_delay_state timeout;
     static uint32_t steps;
 
     if (g_state == STATE_IDLE) {
-        return;
+        return; // It finished while we waited for our turn.
     }
 
     per_mmcsd_poll();
@@ -391,6 +420,7 @@ static t_status _identify(void) {
                          response) != MMCSD_OK) {
             return ERROR;
         }
+        knl_wait(NULL, 1);
     } while (!(response[0] & SD_OCR_READY));
 
     g_info.high_capacity = response[0] & SD_OCR_HIGH_CAPACITY;
@@ -511,6 +541,7 @@ static t_status _wait_transfer_state(void) {
 
             return SUCCESS;
         }
+        knl_wait(NULL, 1);
     }
 
     return ERROR;
@@ -520,13 +551,25 @@ static t_status _wait_transfer_state(void) {
 static t_status _transfer(uint32_t block, void *buffer, uint32_t count,
                           bool write) {
 
-    uint8_t *p = buffer;
-
     if (!g_ready || count > g_info.blocks || block > g_info.blocks - count) {
         return ERROR;
     }
 
-    bool direct = ((uintptr_t)buffer & (write ? 3 : ARM_CACHE_LINE - 1)) == 0;
+    if (((uintptr_t)buffer & (write ? 3 : ARM_CACHE_LINE - 1)) == 0) {
+        return _transfer_parts(block, buffer, count, write, true);
+    }
+
+    knl_lock(&g_bounce_lock);
+    t_status status = _transfer_parts(block, buffer, count, write, false);
+    knl_unlock(&g_bounce_lock);
+
+    return status;
+}
+
+static t_status _transfer_parts(uint32_t block, uint8_t *p, uint32_t count,
+                                bool write, bool direct) {
+
+    t_knl_event finished = {0};
     uint32_t limit = direct ? SD_REQUEST_BLOCKS : SD_BOUNCE_BLOCKS;
 
     while (count) {
@@ -543,14 +586,17 @@ static t_status _transfer(uint32_t block, void *buffer, uint32_t count,
             .buffer = direct ? p : g_bounce,
             .count = part,
             .write = write,
+            .callback = _wake,
+            .context = &finished,
         };
 
         if (dev_sd_submit(&request) != SUCCESS) {
             return ERROR;
         }
 
-        while (!request.done) {
-            dev_sd_task();
+        // Card may need attention, so it is not enough to wait for the end.
+        while (dev_sd_task(), !request.done) {
+            knl_wait(&finished, 1);
         }
 
         if (request.status != SUCCESS) {
@@ -568,6 +614,8 @@ static t_status _transfer(uint32_t block, void *buffer, uint32_t count,
 
     return SUCCESS;
 }
+
+static void _wake(void *event, t_status status) { knl_set(event); }
 
 /// Start the first request if there is one and nothing is in progress.
 static void _start_next(void) {
@@ -713,9 +761,8 @@ static void _finish(t_status status) {
     g_head = request->next;
     g_state = STATE_IDLE;
 
-    arm_irq_restore(state);
-
-    // Owner can reuse the request as soon as it is done.
+    // Request, and what the callback uses, can disappear as soon as its owner
+    // sees that it is done.
     void (*callback)(void *, t_status) = request->callback;
     void *context = request->context;
 
@@ -725,6 +772,8 @@ static void _finish(t_status status) {
     if (callback != NULL) {
         callback(context, status);
     }
+
+    arm_irq_restore(state);
 
     _start_next();
 }

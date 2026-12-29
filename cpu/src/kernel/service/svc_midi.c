@@ -40,6 +40,8 @@ under the terms of the GNU Affero General Public License as published by
 #include <stdint.h>
 #include <string.h>
 
+#include "knl_sched.h"
+
 #include "dev_trs.h"
 
 #include "ft_error.h"
@@ -62,6 +64,7 @@ typedef enum { STATE_INIT, STATE_RUN, STATE_ERROR } t_midi_task_state;
 
 static t_status _midi_init(void);
 static void _midi_out(uint8_t midi_byte);
+static void _message(uint8_t status, uint8_t first, uint8_t second);
 static void _cc_monitor(char chan, char index, char value);
 
 /*----- Extern function implementations ------------------------------*/
@@ -118,48 +121,41 @@ void svc_midi_task(void) {
 ///          Functions returning messages.
 /// TODO: Running status, only send changes.
 void svc_midi_send_note_on(char chan, char note, char vel) {
-    _midi_out(0x90 | chan);
-    _midi_out(note);
-    _midi_out(vel);
+    _message(0x90 | chan, note, vel);
 }
 
 void svc_midi_send_note_off(char chan, char note, char vel) {
-    _midi_out(0x80 | chan);
-    _midi_out(note);
-    _midi_out(vel);
+    _message(0x80 | chan, note, vel);
 }
 
 void svc_midi_send_cc(uint8_t chan, uint8_t idx, uint8_t val) {
 
-    _midi_out(0xb0 | chan);
-    _midi_out(idx);
-    _midi_out(val);
+    _message(0xb0 | chan, idx, val);
 }
 
 void svc_midi_send_string(char *text) {
 
+    knl_suspend();
+
     // Drop whole message if it does not fit. Losing part of it would leave
     // an open SysEx, and everything that follows is ignored by receiver.
-    if (strlen(text) + 2 > dev_trs_tx_free()) {
-        return;
+    if (strlen(text) + 2 <= dev_trs_tx_free()) {
+
+        _midi_out(0xf0);
+
+        while (*text) {
+            _midi_out(*text++ & 0x7f);
+        }
+        _midi_out(0xf7);
     }
 
-    _midi_out(0xf0);
-
-    while (*text) {
-        _midi_out(*text++ & 0x7f);
-    }
-    _midi_out(0xf7);
+    knl_resume();
 }
 
 /// TODO: Refactor svc_midi_send_sysex.
 //
 void sysex_response(uint8_t msg_id) {
-    _midi_out(0xf0);
-
-    _midi_out(msg_id);
-
-    _midi_out(0xf7);
+    _message(0xf0, msg_id, 0xf7);
 }
 
 void svc_midi_send_byte(uint8_t byte) { _midi_out(byte); }
@@ -196,6 +192,16 @@ static void _cc_monitor(char chan, char index, char value) {
 
         svc_event_publish(&event);
     }
+}
+
+/// Messages of other tasks go before or after.
+static void _message(uint8_t status, uint8_t first, uint8_t second) {
+
+    knl_suspend();
+    _midi_out(status);
+    _midi_out(first);
+    _midi_out(second);
+    knl_resume();
 }
 
 static void _midi_out(uint8_t midi_byte) {

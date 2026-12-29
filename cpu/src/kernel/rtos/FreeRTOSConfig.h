@@ -82,6 +82,17 @@ under the terms of the GNU Affero General Public License as published by
 #define configTIMER_TASK_STACK_DEPTH 1024
 #endif
 
+// Task of the kernel which moves audio to files and takes care of the card. It
+// has little to do, but must do it each 5 ms. Tasks that calculate audio for
+// the next millisecond should have more priority, and the rest less.
+#ifndef configSERVICE_TASK_PRIORITY
+#define configSERVICE_TASK_PRIORITY (configMAX_PRIORITIES / 2)
+#endif
+
+#ifndef configSERVICE_TASK_STACK_DEPTH
+#define configSERVICE_TASK_STACK_DEPTH 1024
+#endif
+
 // Time used by each task, two reads of a timer in each switch.
 #ifndef configGENERATE_RUN_TIME_STATS
 #define configGENERATE_RUN_TIME_STATS 1

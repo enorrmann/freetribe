@@ -39,6 +39,8 @@ under the terms of the GNU Affero General Public License as published by
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "knl_sched.h"
+
 #include "dev_dsp.h"
 
 #include "ft_error.h"
@@ -400,6 +402,8 @@ static void _transmit_message(uint8_t msg_type, uint8_t msg_id,
 
     // Wait for space, or drop the whole message. A partial message would
     // break the protocol for all that follow.
+    knl_suspend(); // Messages of other tasks go before or after.
+
     if (dev_dsp_spi_tx_free() < needed) {
 
         t_delay_state timeout;
@@ -407,10 +411,20 @@ static void _transmit_message(uint8_t msg_type, uint8_t msg_id,
 
         while (dev_dsp_spi_tx_free() < needed) {
 
-            if (delay_us(&timeout)) {
+            bool expired = delay_us(&timeout);
+
+            if (expired) {
                 g_dropped++;
+            }
+
+            knl_resume();
+
+            if (expired) {
                 return;
             }
+
+            knl_wait(NULL, 1);
+            knl_suspend();
         }
     }
 
@@ -422,6 +436,8 @@ static void _transmit_message(uint8_t msg_type, uint8_t msg_id,
     while (length--) {
         dev_dsp_spi_tx_enqueue(payload++);
     }
+
+    knl_resume();
 }
 
 static t_status _dsp_init(void) {

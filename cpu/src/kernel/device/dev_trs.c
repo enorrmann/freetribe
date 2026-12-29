@@ -43,6 +43,7 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "per_uart.h"
 
+#include "ft_arm.h"
 #include "ring_buffer.h"
 
 /*----- Macros -------------------------------------------------------*/
@@ -129,6 +130,9 @@ void dev_trs_init(void) {
 
 void dev_trs_tx_enqueue(uint8_t *byte) {
 
+    // More than one task can send.
+    uint32_t state = arm_irq_save();
+
     ring_buffer_put_force(trs_tx_rbd, byte);
 
     if (g_trs_tx_complete) {
@@ -136,6 +140,8 @@ void dev_trs_tx_enqueue(uint8_t *byte) {
         // Start transmission.
         _trs_tx_callback();
     }
+
+    arm_irq_restore(state);
 }
 
 /// Bytes which can be queued without overwriting older ones.

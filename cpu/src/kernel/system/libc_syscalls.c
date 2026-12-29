@@ -91,19 +91,9 @@ void *_sbrk(int nbytes) {
 
 // Memory allocator is used by all tasks.
 
-void __malloc_lock(struct _reent *reent) {
+void __malloc_lock(struct _reent *reent) { knl_suspend(); }
 
-    if (g_knl_scheduler != NULL) {
-        g_knl_scheduler->suspend();
-    }
-}
-
-void __malloc_unlock(struct _reent *reent) {
-
-    if (g_knl_scheduler != NULL) {
-        g_knl_scheduler->resume();
-    }
-}
+void __malloc_unlock(struct _reent *reent) { knl_resume(); }
 
 int _write(int file, char *buffer, int length) {
 

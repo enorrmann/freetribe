@@ -56,6 +56,8 @@ extern "C" {
 
 #include "ff.h"
 
+#include "knl_sched.h"
+
 #include "dev_sd.h"
 #include "ft_error.h"
 
@@ -95,6 +97,8 @@ typedef struct {
     volatile bool busy;
     volatile bool flush;
     volatile bool failed;
+
+    t_knl_event idle; ///< Nothing in progress.
 
 } t_stream;
 

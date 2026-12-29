@@ -45,6 +45,8 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "ft_arm.h"
 
+#include "knl_sched.h"
+
 #include "dev_sd.h"
 
 #include "svc_stream.h"
@@ -432,13 +434,17 @@ static void _callback(void *context, t_status status) {
     stream->busy = false;
 
     _next(stream);
+
+    if (!stream->busy) {
+        knl_set(&stream->idle);
+    }
 }
 
 /// Until there is nothing in progress. Never for ever, driver has time outs.
 static void _wait(t_stream *stream) {
 
-    while (stream->busy) {
-        dev_sd_task();
+    while (dev_sd_task(), stream->busy) {
+        knl_wait(&stream->idle, 1);
     }
 }
 

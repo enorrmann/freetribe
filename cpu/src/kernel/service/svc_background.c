@@ -38,6 +38,8 @@ under the terms of the GNU Affero General Public License as published by
 
 #include <stdint.h>
 
+#include "knl_sched.h"
+
 #include "svc_background.h"
 
 /*----- Macros -------------------------------------------------------*/
@@ -49,38 +51,95 @@ under the terms of the GNU Affero General Public License as published by
 /*----- Static variable definitions ----------------------------------*/
 
 static void (*g_tasks[TASKS_MAX])(void);
-static uint32_t g_count = 0;
+static volatile uint32_t g_count = 0;
+
+static t_knl_lock g_lock;
+static volatile bool g_has_task = false;
 
 /*----- Extern variable definitions ----------------------------------*/
 
 /*----- Static function prototypes -----------------------------------*/
 
+static bool _add(void (*task)(void));
+static void _start_task(void);
+static void _task(void *parameters);
+static void _run(void);
+
 /*----- Extern function implementations ------------------------------*/
 
 t_status svc_background_add(void (*task)(void)) {
 
+    knl_lock(&g_lock);
+    bool added = _add(task);
+    knl_unlock(&g_lock);
+
+    _start_task();
+
+    return added ? SUCCESS : ERROR;
+}
+
+void svc_background_task(void) {
+
+    if (g_count) {
+
+        _start_task();
+
+        if (!g_has_task) {
+            _run();
+        }
+    }
+}
+
+/*----- Static function implementations ------------------------------*/
+
+static bool _add(void (*task)(void)) {
+
     for (uint32_t i = 0; i < g_count; i++) {
         if (g_tasks[i] == task) {
-            return SUCCESS;
+            return true;
         }
     }
 
     if (g_count == TASKS_MAX) {
-        return ERROR;
+        return false;
     }
 
-    g_tasks[g_count++] = task;
+    g_tasks[g_count] = task;
+    g_count++;
 
-    return SUCCESS;
+    return true;
 }
 
-void svc_background_task(void) {
+/// If the app has tasks this gets its own, and does not depend on when the
+/// main loop can run.
+static void _start_task(void) {
+
+    if (g_knl_scheduler != NULL && !g_has_task) {
+
+        knl_suspend();
+
+        if (!g_has_task) {
+            g_has_task = true;
+            g_knl_scheduler->service(_task);
+        }
+
+        knl_resume();
+    }
+}
+
+static void _task(void *parameters) {
+
+    while (true) {
+        _run();
+        knl_wait(NULL, 1);
+    }
+}
+
+static void _run(void) {
 
     for (uint32_t i = 0; i < g_count; i++) {
         g_tasks[i]();
     }
 }
-
-/*----- Static function implementations ------------------------------*/
 
 /*----- End of file --------------------------------------------------*/

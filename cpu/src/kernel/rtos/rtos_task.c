@@ -50,8 +50,6 @@ under the terms of the GNU Affero General Public License as published by
 #include <string.h>
 #include <unistd.h>
 
-#include "knl_sched.h"
-
 #include "svc_delay.h"
 
 #include "rtos_internal.h"
@@ -195,6 +193,12 @@ void rtos_init(void) {
         .tick = _tick,
         .suspend = vTaskSuspendAll,
         .resume = _resume,
+        .lock = rtos_kernel_lock,
+        .try_lock = rtos_kernel_try_lock,
+        .unlock = rtos_kernel_unlock,
+        .wait = rtos_kernel_wait,
+        .set = rtos_kernel_set,
+        .service = rtos_kernel_service,
     };
 
     if (g_knl_scheduler != NULL) {

@@ -43,6 +43,8 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "ft_audio_link.h"
 
+#include "knl_sched.h"
+
 #include "dev_dsp_host.h"
 
 #include "svc_audio_link.h"
@@ -68,6 +70,9 @@ static uint32_t g_lost = 0;
 // False until something is queued after the last stop.
 static bool g_play_synced = false;
 
+// Playback and capture can be used from different tasks.
+static t_knl_lock g_lock;
+
 static bool g_asked = false;
 static bool g_open = false;
 
@@ -75,12 +80,77 @@ static bool g_open = false;
 
 /*----- Static function prototypes -----------------------------------*/
 
+static t_status _open(void);
+static t_status _enable(uint16_t flags);
+static uint32_t _play(const int32_t *frames, uint32_t count);
+static uint32_t _capture(int32_t *frames, uint32_t count);
 static t_status _write_control(void);
 static uint32_t _whole_bursts(uint32_t count, uint32_t limit);
 
 /*----- Extern function implementations ------------------------------*/
 
 t_status svc_audio_link_open(void) {
+
+    knl_lock(&g_lock);
+    t_status status = _open();
+    knl_unlock(&g_lock);
+
+    return status;
+}
+
+t_status svc_audio_link_update(void) {
+
+    knl_lock(&g_lock);
+    t_status status =
+        dev_dsp_host_read(svc_dsp_audio_link(), &g_status, sizeof(g_status));
+    knl_unlock(&g_lock);
+
+    return status;
+}
+
+t_status svc_audio_link_enable(uint16_t flags) {
+
+    knl_lock(&g_lock);
+    t_status status = _enable(flags);
+    knl_unlock(&g_lock);
+
+    return status;
+}
+
+uint32_t svc_audio_link_play_level(void) {
+
+    if (!g_play_synced) {
+        return 0;
+    }
+
+    return (uint16_t)(g_control.play_write - g_status.play_read);
+}
+
+uint32_t svc_audio_link_play(const int32_t *frames, uint32_t count) {
+
+    knl_lock(&g_lock);
+    uint32_t done = _play(frames, count);
+    knl_unlock(&g_lock);
+
+    return done;
+}
+
+uint32_t svc_audio_link_capture(int32_t *frames, uint32_t count) {
+
+    knl_lock(&g_lock);
+    uint32_t done = _capture(frames, count);
+    knl_unlock(&g_lock);
+
+    return done;
+}
+
+uint32_t svc_audio_link_lost(void) { return g_lost; }
+
+uint16_t svc_audio_link_underruns(void) { return g_status.underruns; }
+
+/*----- Static function implementations ------------------------------*/
+
+static t_status _open(void) {
 
     if (g_open) {
         return SUCCESS;
@@ -109,15 +179,10 @@ t_status svc_audio_link_open(void) {
 
     g_open = true;
 
-    return svc_audio_link_enable(0);
+    return _enable(0);
 }
 
-t_status svc_audio_link_update(void) {
-
-    return dev_dsp_host_read(svc_dsp_audio_link(), &g_status, sizeof(g_status));
-}
-
-t_status svc_audio_link_enable(uint16_t flags) {
+static t_status _enable(uint16_t flags) {
 
     uint16_t started = flags & ~g_control.flags;
 
@@ -143,16 +208,7 @@ t_status svc_audio_link_enable(uint16_t flags) {
     return _write_control();
 }
 
-uint32_t svc_audio_link_play_level(void) {
-
-    if (!g_play_synced) {
-        return 0;
-    }
-
-    return (uint16_t)(g_control.play_write - g_status.play_read);
-}
-
-uint32_t svc_audio_link_play(const int32_t *frames, uint32_t count) {
+static uint32_t _play(const int32_t *frames, uint32_t count) {
 
     uint32_t level = svc_audio_link_play_level();
 
@@ -196,7 +252,7 @@ uint32_t svc_audio_link_play(const int32_t *frames, uint32_t count) {
     return total;
 }
 
-uint32_t svc_audio_link_capture(int32_t *frames, uint32_t count) {
+static uint32_t _capture(int32_t *frames, uint32_t count) {
 
     uint16_t level = g_status.capture_write - g_capture_read;
 
@@ -231,12 +287,6 @@ uint32_t svc_audio_link_capture(int32_t *frames, uint32_t count) {
 
     return total;
 }
-
-uint32_t svc_audio_link_lost(void) { return g_lost; }
-
-uint16_t svc_audio_link_underruns(void) { return g_status.underruns; }
-
-/*----- Static function implementations ------------------------------*/
 
 static t_status _write_control(void) {
 

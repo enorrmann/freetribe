@@ -43,6 +43,8 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "ff.h"
 
+#include "knl_sched.h"
+
 #include "svc_audio_file.h"
 #include "svc_audio_link.h"
 #include "svc_background.h"
@@ -102,6 +104,7 @@ typedef struct {
 typedef char t_wav_header_size[sizeof(t_wav_header) == 44 ? 1 : -1];
 
 typedef struct {
+    t_knl_lock lock; ///< Functions can be called while the service runs.
     t_stream stream;
     volatile t_audio_file_state state;
     t_delay_state timeout;
@@ -126,6 +129,7 @@ static uint8_t g_record_buffer[BUFFER_SIZE] __attribute__((aligned(32)));
 static int32_t g_samples[STEP_FRAMES * CHANNELS] __attribute__((aligned(32)));
 static int32_t g_packed[STEP_FRAMES * CHANNELS] __attribute__((aligned(32)));
 
+static t_knl_lock g_link_lock;
 static uint16_t g_link_flags = 0;
 static uint32_t g_link_lost;
 
@@ -135,6 +139,8 @@ static t_delay_state g_period;
 
 /*----- Static function prototypes -----------------------------------*/
 
+static t_status _play_start(const char *path);
+static t_status _record_start(const char *path, uint8_t bits, uint32_t seconds);
 static void _task(void);
 static void _play_task(void);
 static void _record_task(void);
@@ -156,7 +162,65 @@ static void _pack(const t_audio_file *info, uint32_t frames);
 
 t_status svc_audio_file_play(const char *path) {
 
-    svc_audio_file_play_stop();
+    knl_lock(&g_play.lock);
+    t_status status = _play_start(path);
+    knl_unlock(&g_play.lock);
+
+    return status;
+}
+
+t_status svc_audio_file_record(const char *path, uint8_t bits,
+                               uint32_t seconds) {
+
+    knl_lock(&g_record.lock);
+    t_status status = _record_start(path, bits, seconds);
+    knl_unlock(&g_record.lock);
+
+    return status;
+}
+
+void svc_audio_file_play_stop(void) {
+
+    knl_lock(&g_play.lock);
+    _play_finish(AUDIO_FILE_STOPPED);
+    knl_unlock(&g_play.lock);
+}
+
+t_status svc_audio_file_record_stop(void) {
+
+    knl_lock(&g_record.lock);
+
+    // If it had already ended, tell how it was.
+    t_status status = _active(&g_record) ? _record_finish(AUDIO_FILE_STOPPED)
+                      : g_record.state == AUDIO_FILE_FAILED ? ERROR
+                                                            : SUCCESS;
+
+    knl_unlock(&g_record.lock);
+
+    return status;
+}
+
+t_audio_file_state svc_audio_file_play_state(void) { return g_play.state; }
+
+t_audio_file_state svc_audio_file_record_state(void) { return g_record.state; }
+
+uint32_t svc_audio_file_play_position(void) { return g_play.frames; }
+
+uint32_t svc_audio_file_record_position(void) { return g_record.frames; }
+
+uint32_t svc_audio_file_record_lost(void) { return g_record.lost; }
+
+/*----- Static function implementations ------------------------------*/
+
+static bool _active(const t_audio_file *file) {
+
+    return file->state != AUDIO_FILE_STOPPED &&
+           file->state != AUDIO_FILE_FAILED;
+}
+
+static t_status _play_start(const char *path) {
+
+    _play_finish(AUDIO_FILE_STOPPED);
 
     if (svc_background_add(_task) != SUCCESS) {
         return ERROR;
@@ -184,12 +248,12 @@ t_status svc_audio_file_play(const char *path) {
     return SUCCESS;
 }
 
-t_status svc_audio_file_record(const char *path, uint8_t bits,
-                               uint32_t seconds) {
+static t_status _record_start(const char *path, uint8_t bits,
+                              uint32_t seconds) {
 
     t_wav_header header;
 
-    svc_audio_file_record_stop();
+    _record_finish(AUDIO_FILE_STOPPED);
 
     if ((bits != 16 && bits != 24) || svc_background_add(_task) != SUCCESS) {
         return ERROR;
@@ -222,40 +286,6 @@ t_status svc_audio_file_record(const char *path, uint8_t bits,
     return SUCCESS;
 }
 
-void svc_audio_file_play_stop(void) {
-
-    if (_active(&g_play)) {
-        _play_finish(AUDIO_FILE_STOPPED);
-    }
-}
-
-t_status svc_audio_file_record_stop(void) {
-
-    if (!_active(&g_record)) {
-        return g_record.state == AUDIO_FILE_FAILED ? ERROR : SUCCESS;
-    }
-
-    return _record_finish(AUDIO_FILE_STOPPED);
-}
-
-t_audio_file_state svc_audio_file_play_state(void) { return g_play.state; }
-
-t_audio_file_state svc_audio_file_record_state(void) { return g_record.state; }
-
-uint32_t svc_audio_file_play_position(void) { return g_play.frames; }
-
-uint32_t svc_audio_file_record_position(void) { return g_record.frames; }
-
-uint32_t svc_audio_file_record_lost(void) { return g_record.lost; }
-
-/*----- Static function implementations ------------------------------*/
-
-static bool _active(const t_audio_file *file) {
-
-    return file->state != AUDIO_FILE_STOPPED &&
-           file->state != AUDIO_FILE_FAILED;
-}
-
 static void _task(void) {
 
     if (!_active(&g_play) && !_active(&g_record)) {
@@ -268,17 +298,27 @@ static void _task(void) {
     }
     delay_start(&g_period, PERIOD_US);
 
-    if (g_link_flags && svc_audio_link_update() != SUCCESS) {
-        _play_finish(AUDIO_FILE_FAILED);
-        _record_finish(AUDIO_FILE_FAILED);
-        return;
+    bool failed = g_link_flags && svc_audio_link_update() != SUCCESS;
+
+    // If one is being started or stopped, the other must not wait for it.
+    if (_active(&g_play) && knl_try_lock(&g_play.lock)) {
+
+        if (failed) {
+            _play_finish(AUDIO_FILE_FAILED);
+        } else if (_active(&g_play)) {
+            _play_task();
+        }
+        knl_unlock(&g_play.lock);
     }
 
-    if (_active(&g_play)) {
-        _play_task();
-    }
-    if (_active(&g_record)) {
-        _record_task();
+    if (_active(&g_record) && knl_try_lock(&g_record.lock)) {
+
+        if (failed) {
+            _record_finish(AUDIO_FILE_FAILED);
+        } else if (_active(&g_record)) {
+            _record_task();
+        }
+        knl_unlock(&g_record.lock);
     }
 }
 
@@ -491,9 +531,14 @@ static t_status _record_finish(t_audio_file_state state) {
 /// Change what is enabled, keeping the other direction as it was.
 static t_status _link(uint16_t set, uint16_t clear) {
 
-    g_link_flags = (g_link_flags | set) & ~clear;
+    knl_lock(&g_link_lock);
 
-    return svc_audio_link_enable(g_link_flags);
+    g_link_flags = (g_link_flags | set) & ~clear;
+    t_status status = svc_audio_link_enable(g_link_flags);
+
+    knl_unlock(&g_link_lock);
+
+    return status;
 }
 
 /// True when DSP is ready. Stops if it takes too long.

@@ -49,6 +49,8 @@ extern "C" {
 
 #include "ft_arm.h"
 
+#include "knl_sched.h"
+
 #include "FreeRTOS.h"
 
 #include "task.h"
@@ -162,6 +164,14 @@ uint32_t rtos_queue_top_level(const struct QueueDefinition *queue);
 struct QueueDefinition *rtos_queue_next_held(const struct QueueDefinition *q);
 t_task *rtos_queue_holder(const struct QueueDefinition *queue);
 void rtos_queue_release_all(t_task *task);
+
+// For services of the kernel, in rtos_kernel.c.
+void rtos_kernel_lock(t_knl_lock *lock);
+bool rtos_kernel_try_lock(t_knl_lock *lock);
+void rtos_kernel_unlock(t_knl_lock *lock);
+void rtos_kernel_wait(t_knl_event *event, uint32_t ms);
+void rtos_kernel_set(t_knl_event *event);
+void rtos_kernel_service(void (*function)(void *));
 
 /// Prepare lists. No effect after the first time.
 void rtos_init(void);

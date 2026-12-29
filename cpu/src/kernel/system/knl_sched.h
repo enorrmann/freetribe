@@ -44,9 +44,27 @@ under the terms of the GNU Affero General Public License as published by
 extern "C" {
 #endif
 
+/*----- Includes -----------------------------------------------------*/
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
 /*----- Macros -------------------------------------------------------*/
 
 /*----- Typedefs -----------------------------------------------------*/
+
+/// Only one task at a time. The same one can take it again. Starts with zeros.
+typedef struct {
+    uint32_t memory[24]; ///< Used by the scheduler.
+    void *volatile handle;
+} t_knl_lock;
+
+/// Something that one task waits for. Starts with zeros.
+typedef struct {
+    void *volatile task;
+    volatile bool set;
+} t_knl_event;
 
 typedef struct {
 
@@ -60,6 +78,15 @@ typedef struct {
     void (*suspend)(void);
     void (*resume)(void);
 
+    void (*lock)(t_knl_lock *lock);
+    bool (*try_lock)(t_knl_lock *lock);
+    void (*unlock)(t_knl_lock *lock);
+    void (*wait)(t_knl_event *event, uint32_t ms);
+    void (*set)(t_knl_event *event);
+
+    /// Create the task for work of the kernel in the background.
+    void (*service)(void (*function)(void *));
+
 } t_knl_scheduler;
 
 /*----- Extern variable declarations ---------------------------------*/
@@ -68,6 +95,59 @@ typedef struct {
 extern const t_knl_scheduler *g_knl_scheduler;
 
 /*----- Extern function prototypes -----------------------------------*/
+
+// Without a scheduler these do nothing, there is nobody else.
+
+static inline void knl_suspend(void) {
+
+    if (g_knl_scheduler != NULL) {
+        g_knl_scheduler->suspend();
+    }
+}
+
+static inline void knl_resume(void) {
+
+    if (g_knl_scheduler != NULL) {
+        g_knl_scheduler->resume();
+    }
+}
+
+static inline void knl_lock(t_knl_lock *lock) {
+
+    if (g_knl_scheduler != NULL) {
+        g_knl_scheduler->lock(lock);
+    }
+}
+
+/// False if another task has it.
+static inline bool knl_try_lock(t_knl_lock *lock) {
+
+    return g_knl_scheduler == NULL || g_knl_scheduler->try_lock(lock);
+}
+
+static inline void knl_unlock(t_knl_lock *lock) {
+
+    if (g_knl_scheduler != NULL) {
+        g_knl_scheduler->unlock(lock);
+    }
+}
+
+/// Let others run until the event, or for this time. It can return before, so
+/// it goes in the loop that looks if there is something to do.
+static inline void knl_wait(t_knl_event *event, uint32_t ms) {
+
+    if (g_knl_scheduler != NULL) {
+        g_knl_scheduler->wait(event, ms);
+    }
+}
+
+/// Can be called from interrupts.
+static inline void knl_set(t_knl_event *event) {
+
+    if (g_knl_scheduler != NULL) {
+        g_knl_scheduler->set(event);
+    }
+}
 
 #ifdef __cplusplus
 }

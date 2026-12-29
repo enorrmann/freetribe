@@ -137,6 +137,9 @@ void dev_mcu_init(void) {
 
 void dev_mcu_tx_enqueue(uint8_t *mcu_msg) {
 
+    // More than one task can send.
+    uint32_t state = arm_irq_save();
+
     // Overwrite on overflow.
     ring_buffer_put_force(mcu_tx_rbd, mcu_msg);
 
@@ -145,6 +148,8 @@ void dev_mcu_tx_enqueue(uint8_t *mcu_msg) {
         // Start transmission.
         _mcu_tx_callback();
     }
+
+    arm_irq_restore(state);
 }
 
 int dev_mcu_rx_dequeue(uint8_t *mcu_msg) {
