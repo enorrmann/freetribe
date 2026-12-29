@@ -16,6 +16,10 @@ ifeq ($(BOOT),1)
 MAP := ocram
 endif
 
+# Development build by default. RELEASE=1 optimises across the whole program,
+# and writes to a separate directory so that objects are never mixed.
+RELEASE ?= 0
+
 TARGET_EXEC := cpu.elf
 TARGET_BIN := cpu.bin
 
@@ -31,6 +35,8 @@ INC_DIRS := $(NEWLIB)
 
 ifeq ($(BOOT),1)
 BUILD_DIR := ./build/bootloader
+else ifeq ($(RELEASE),1)
+BUILD_DIR := ./build/release
 else
 BUILD_DIR := ./build
 endif
@@ -51,11 +57,23 @@ BIN=$(PREFIX)objcopy
 ifeq ($(strip $(NEST_INT)),)
 NEST_INT := 0
 endif
-ifeq ($(strip $(OPTIMISE_CPU)),)
-OPTIMISE_CPU := -g -O2
+ifeq ($(RELEASE),1)
+OPTIMISE_DEFAULT := -g -O2 -flto=auto
+ANALYSE_DEFAULT := 0
+else
+OPTIMISE_DEFAULT := -g3 -Og
+ANALYSE_DEFAULT := 1
 endif
 
-# Static analyser is slow and noisy when optimising, enable with ANALYSE=1.
+ifeq ($(strip $(OPTIMISE_CPU)),)
+OPTIMISE_CPU := $(OPTIMISE_DEFAULT)
+endif
+
+# Static analyser, disable with ANALYSE=0.
+ifeq ($(strip $(ANALYSE)),)
+ANALYSE := $(ANALYSE_DEFAULT)
+endif
+
 ifeq ($(ANALYSE),1)
 ANALYSER := -fanalyzer
 endif
@@ -69,6 +87,11 @@ FT_OC_RAM := 0
 endif
 CPU ?= arm926ej-s
 CFLAGS := -mcpu=$(CPU) $(OPTIMISE_CPU) -std=gnu17 -fdata-sections -ffunction-sections $(ANALYSER) -fstack-usage -Wstack-usage=128 -Wall 
+
+# Code is generated at link time, so the linker needs the same options.
+ifneq ($(findstring -flto,$(OPTIMISE_CPU)),)
+LINK_OPTIMISE := -mcpu=$(CPU) $(OPTIMISE_CPU) -fdata-sections -ffunction-sections
+endif
 
 # Assembly compilation options.
 ASM_FLAGS := -x assembler-with-cpp
@@ -137,12 +160,19 @@ $(BUILD_DIR)/$(TARGET_BIN): $(BUILD_DIR)/$(TARGET_EXEC)
 
 # Link.
 $(BUILD_DIR)/$(TARGET_EXEC): $(OBJS) $(LINKER_SCRIPT) $(BUILD_DIR)/settings
-	$(CXX) $(OBJS) -o $@ $(LDFLAGS)
+	$(CXX) $(LINK_OPTIMISE) $(OBJS) -o $@ $(LDFLAGS)
 
-# Objects are kept when settings change, but the link must run again.
+# Link again when application changes. Objects of others are kept.
 $(BUILD_DIR)/settings: FORCE
 	mkdir -p $(BUILD_DIR)
-	echo '$(APP_DIR) $(MAP) $(CFLAGS)' | cmp -s - $@ || echo '$(APP_DIR) $(MAP) $(CFLAGS)' > $@
+	echo '$(APP_DIR) $(MAP)' | cmp -s - $@ || echo '$(APP_DIR) $(MAP)' > $@
+
+# Compile everything again when options change.
+$(BUILD_DIR)/options: FORCE
+	mkdir -p $(BUILD_DIR)
+	echo '$(CC) $(CFLAGS) $(MAP) $(NEST_INT)' | cmp -s - $@ || echo '$(CC) $(CFLAGS) $(MAP) $(NEST_INT)' > $@
+
+$(OBJS): $(BUILD_DIR)/options
 
 FORCE:
 .PHONY: FORCE
@@ -151,6 +181,10 @@ FORCE:
 $(BUILD_DIR)/%.S.o: %.S
 	mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(ASM_FLAGS) -c $< -o $@
+
+# Only called by the C library, which is linked after whole program
+# optimisation has already removed what it believes is not used.
+$(BUILD_DIR)/$(SRC_DIR)/kernel/system/libc_syscalls.c.o: CFLAGS += -fno-lto
 
 # Build step for C source.
 $(BUILD_DIR)/%.c.o: %.c

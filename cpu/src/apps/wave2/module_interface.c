@@ -78,10 +78,11 @@ typedef struct {
     tTriLFO amp_lfo;
     float amp_lfo_depth;
 
-    tTriLFO filter_lfo;
+    //tTriLFO filter_lfo;
+    tSineTriLFO filter_lfo;
     float filter_lfo_depth;
 
-    tTriLFO morph_lfo;
+    tSineTriLFO morph_lfo;
     float morph_lfo_depth;
     float morph_amount;
 

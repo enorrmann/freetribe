@@ -36,8 +36,6 @@ under the terms of the GNU Affero General Public License as published by
 
 /*----- Includes -----------------------------------------------------*/
 
-#include <stdlib.h>
-
 #include "freetribe.h"
 #include "gui_task.h"
 #include "midi_fsm.h"

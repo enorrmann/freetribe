@@ -1,6 +1,7 @@
 # Freetribe build.
 #
 #   make APP=polysynth MODULE=polysynth   CPU application with DSP module.
+#   make RELEASE=1 APP=... MODULE=...     Optimised, in cpu/build/release.
 #   make diag                             Hardware diagnostics.
 #   make bootloader                       Standalone serial echo, on-chip RAM.
 #   make test                             Tests which run on the host.
@@ -16,7 +17,7 @@ MAKEFLAGS += -j $(CPUS) -l $(CPUS) -s
 endif
 
 # Command line and config.mk settings reach both sub-makes.
-export BFIN_TOOLCHAIN BFIN_LIB OPTIMISE_CPU OPTIMISE_DSP MAP ANALYSE NEST_INT
+export BFIN_TOOLCHAIN BFIN_LIB OPTIMISE_CPU OPTIMISE_DSP MAP ANALYSE NEST_INT RELEASE
 
 HACKTRIBE ?= ../hacktribe
 PYTHON ?= python3
