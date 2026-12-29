@@ -46,7 +46,7 @@ def hacktribe(out, vsb):
     return m
 
 
-def enter(m):
+def enter(m, to=COMMAND_57):
     """Turn the MMU on, then go on with the code of hacktribe."""
     code = (
         0xE59F0020,  # ldr r0, =TABLE
@@ -61,7 +61,7 @@ def enter(m):
         0,
         TABLE,
         0x1005,
-        COMMAND_57,
+        to,
     )
     m.uc.mem_write(ENTRY, struct.pack("<13I", *code))
     m.uc.reg_write(A.UC_ARM_REG_CPSR, 0x1F)
@@ -108,11 +108,11 @@ def test_refused(out, vsb):
     assert not m.uc.reg_read(A.UC_ARM_REG_CPSR) & 0xC0
 
 
-def test_launch(out, vsb, program):
+def test_launch(out, vsb, program, start=enter):
     """Our program starts, and is what was stored."""
     m = hacktribe(out, vsb)
     ready(m)
-    enter(m)
+    start(m)
     seen = []
 
     def arrived():

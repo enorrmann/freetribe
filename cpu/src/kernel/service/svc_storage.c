@@ -39,6 +39,7 @@ under the terms of the GNU Affero General Public License as published by
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
 
 #include "ff.h"
 
@@ -65,6 +66,9 @@ static FATFS g_fatfs;
 // Large, stack of a task may not have room for it.
 static FIL g_file;
 
+static DIR g_dir;
+static FILINFO g_info;
+
 static bool g_mounted = false;
 
 // One for this service, others for FatFs.
@@ -78,6 +82,8 @@ static t_knl_lock g_volume_locks[FF_VOLUMES + 1];
 static t_status _load(const char *path, void *buffer, uint32_t size,
                       uint32_t *length);
 static t_status _save(const char *path, const void *buffer, uint32_t length);
+static int32_t _list(const char *folder, const char *suffix,
+                     char (*names)[STORAGE_NAME_SIZE], uint32_t max);
 
 /*----- Extern function implementations ------------------------------*/
 
@@ -120,6 +126,16 @@ t_status svc_storage_load(const char *path, void *buffer, uint32_t size,
     knl_unlock(&g_lock);
 
     return status;
+}
+
+int32_t svc_storage_list(const char *folder, const char *suffix,
+                         char (*names)[STORAGE_NAME_SIZE], uint32_t max) {
+
+    knl_lock(&g_lock);
+    int32_t count = _list(folder, suffix, names, max);
+    knl_unlock(&g_lock);
+
+    return count;
 }
 
 t_status svc_storage_save(const char *path, const void *buffer,
@@ -234,6 +250,51 @@ static t_status _load(const char *path, void *buffer, uint32_t size,
     }
 
     return complete ? SUCCESS : ERROR;
+}
+
+static int32_t _list(const char *folder, const char *suffix,
+                     char (*names)[STORAGE_NAME_SIZE], uint32_t max) {
+
+    uint32_t count = 0;
+    uint32_t end = strlen(suffix);
+    FRESULT result;
+
+    if (f_opendir(&g_dir, folder) != FR_OK) {
+        return -1;
+    }
+
+    while ((result = f_readdir(&g_dir, &g_info)) == FR_OK && g_info.fname[0]) {
+
+        const char *name = g_info.fname;
+        uint32_t length = strlen(name);
+
+        // Some computers add files that start with a dot.
+        if (g_info.fattrib & (AM_DIR | AM_HID | AM_SYS) || name[0] == '.' ||
+            length >= STORAGE_NAME_SIZE || length <= end ||
+            strcasecmp(&name[length - end], suffix) != 0) {
+            continue;
+        }
+
+        uint32_t at = count;
+
+        while (at > 0 && strcasecmp(name, names[at - 1]) < 0) {
+            at--;
+        }
+
+        if (at == max) {
+            continue;
+        }
+
+        // Last one is lost if there is no more room.
+        count += count < max;
+        memmove(names[at + 1], names[at],
+                (count - at - 1) * STORAGE_NAME_SIZE);
+        strcpy(names[at], name);
+    }
+
+    f_closedir(&g_dir);
+
+    return result == FR_OK ? (int32_t)count : -1;
 }
 
 static t_status _save(const char *path, const void *buffer, uint32_t length) {

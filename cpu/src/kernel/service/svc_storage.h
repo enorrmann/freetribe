@@ -53,6 +53,9 @@ extern "C" {
 
 /*----- Macros -------------------------------------------------------*/
 
+/// Longest file name of a list, with its end.
+#define STORAGE_NAME_SIZE 64
+
 /*----- Typedefs -----------------------------------------------------*/
 
 /*----- Extern variable declarations ---------------------------------*/
@@ -71,6 +74,12 @@ int64_t svc_storage_size(const char *path);
 /// Read a whole file. Fails if it does not fit in `size`.
 t_status svc_storage_load(const char *path, void *buffer, uint32_t size,
                           uint32_t *length);
+
+/// Names of files that end with `suffix`, in alphabetical order. Returns how
+/// many, or -1 if there is no such folder. Hidden files and names that do not
+/// fit are not included. If there are more than `max`, the last ones are not.
+int32_t svc_storage_list(const char *folder, const char *suffix,
+                         char (*names)[STORAGE_NAME_SIZE], uint32_t max);
 
 /// Write a whole file. Old contents are kept until the new ones are complete.
 t_status svc_storage_save(const char *path, const void *buffer,

@@ -115,9 +115,11 @@ class Machine:
                 so = struct.unpack_from("<I", d, shoff + 40 * link + 16)[0]
                 for k in range(o, o + size, ent):
                     n, v, sz, info = struct.unpack_from("<IIIB", d, k)
+                    name = d[so + n : d.index(b"\0", so + n)].decode()
                     if info & 15 in (1, 2):
-                        name = d[so + n : d.index(b"\0", so + n)].decode()
                         self.symbols[name.split(".")[0]] = v
+                    elif info == 0x10:  # Of the linker script.
+                        self.symbols.setdefault(name, v)
 
     def sym(self, name):
         return self.symbols[name]

@@ -199,15 +199,17 @@ $(BUILD_DIR)/%.cpp.o: %.cpp
 
 # Starts a program from hacktribe, see tools/package.py. Address is that of a
 # part of the firmware that hacktribe does not use.
-LAUNCHER_ADDRESS := 0xC01A2100
+./build/launcher.bin: ADDRESS = 0xC01A2100
+# Option in the menu of hacktribe, at the end of the same part.
+./build/menu.bin: ADDRESS = 0xC01FFB00
 
 .PHONY: launcher
-launcher: ./build/launcher.bin
+launcher: ./build/launcher.bin ./build/menu.bin
 
-./build/launcher.bin: ./launcher/launcher.S
+./build/launcher.bin ./build/menu.bin: ./build/%.bin: ./launcher/%.S
 	mkdir -p ./build
-	$(CC) -mcpu=arm926ej-s -nostdlib -Wl,-Ttext=$(LAUNCHER_ADDRESS),-e,start,--build-id=none $< -o ./build/launcher.elf
-	$(BIN) -O binary ./build/launcher.elf $@
+	$(CC) -mcpu=arm926ej-s -nostdlib -Wl,-Ttext=$(ADDRESS),-e,start,--build-id=none $< -o ./build/$*.elf
+	$(BIN) -O binary ./build/$*.elf $@
 
 .PHONY: clean
 clean:

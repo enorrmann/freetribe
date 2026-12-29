@@ -65,10 +65,11 @@ class Fat:
                 return bytes(d[:size])
         raise KeyError(name)
 
-    def add(self, short, data):
-        """Fragmented on purpose: uses one cluster of every two."""
-        n = -(-len(data) // self.size)
-        c = [10 + 2 * k for k in range(n)]
+    def add(self, short, data, folder=None, long=None, attr=0x20):
+        """Fragmented on purpose: uses one cluster of every two. Returns the first."""
+        n = max(1, -(-len(data) // self.size))
+        free = (k for k in range(10, 1 << 16, 2) if not self.next(k))
+        c = [next(free) for _ in range(n)]
         assert not any(self.next(k) for k in c)
         for i, k in enumerate(c):
             self.next(k, c[i + 1] if i + 1 < n else 0x0FFFFFFF if self.f32 else 0xFFFF)
@@ -78,8 +79,32 @@ class Fat:
             info = struct.unpack_from("<H", self.d, 48)[0] * self.bps + 488
             free = struct.unpack_from("<I", self.d, info)[0]
             struct.pack_into("<I", self.d, info, free - n)
-        base = self.at(self.root_c) if self.f32 else self.root
-        o = next(o for o in range(base, base + 512, 32) if self.d[o] == 0)
-        self.d[o : o + 32] = (short.encode() + b"\x20" + bytes(8)
-                              + struct.pack("<H", c[0] >> 16) + bytes(4)
-                              + struct.pack("<HI", c[0] & 0xFFFF, len(data)))
+        first = folder or self.root_c
+        areas = [(self.at(k), self.size) for k in self.chain(first)] if first else [(self.root, self.root_n * 32)]
+        places = [o for a, n in areas for o in range(a, a + n, 32) if self.d[o] == 0]
+        parts = []
+        if long:
+            total = 0
+            for x in short.encode():
+                total = (total >> 1 | total << 7) + x & 0xFF
+            name = (long + "\0").encode("utf-16le")
+            name = name.ljust(-(-len(name) // 26) * 26, b"\xff")
+            for k in range(0, len(name), 26):
+                x, last = name[k : k + 26], k + 26 == len(name)
+                parts.insert(0, bytes([k // 26 + 1 | 0x40 * last]) + x[:10] + bytes([0x0F, 0, total]) + x[10:22] + bytes(2) + x[22:])
+        parts.append(short.encode() + bytes([attr]) + bytes(8)
+                     + struct.pack("<H", c[0] >> 16) + bytes(4)
+                     + struct.pack("<HI", c[0] & 0xFFFF, 0 if attr & 0x10 else len(data)))
+        assert len(parts) <= len(places)
+        for o, part in zip(places, parts):
+            self.d[o : o + 32] = part
+        return c[0]
+
+    def folder(self, short, parent=None, long=None):
+        """Returns its cluster, for the files that it has to contain."""
+        c = self.add(short, bytes(4 * self.size), parent, long, attr=0x10)
+        dots = ((b".", c), (b"..", parent or 0))
+        self.d[self.at(c) : self.at(c) + 64] = b"".join(
+            name.ljust(11) + b"\x10" + bytes(8) + struct.pack("<HIHI", k >> 16, 0, k & 0xFFFF, 0) for name, k in dots
+        )
+        return c

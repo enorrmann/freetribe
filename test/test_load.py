@@ -28,7 +28,7 @@ class Fake:
         self.ram = bytearray(vsb[package.HEADER :])
         self.alias, self.noise = alias, noise
         self.loader, self.got, self.ran = False, bytearray(), None
-        self.queue, self.at, self.writes = [], None, []
+        self.queue, self.at, self.writes, self.menu = [], None, [], False
         self.sizes = (256, 2048)  # The ones that a device has accepted.
 
     def put(self, data):
@@ -77,7 +77,8 @@ class Fake:
             if n not in self.sizes:
                 return self.reply(0x26)
             i = self.where(a)
-            assert ZONE <= i and i + n <= ZONE + package.ZONE_SIZE, hex(a)
+            if not self.menu:
+                assert ZONE <= i and i + n <= ZONE + package.ZONE_SIZE, hex(a)
             data = bytearray(bytes(syx_dec(body))[:n])
             assert len(data) == n
             if self.noise == len(self.writes):
@@ -145,10 +146,44 @@ def main():
     dev.sizes = ()
     assert "not accepted" in load(dev, launcher, program, *use)[0] and dev.ran is None
 
+    # A shorter program is there, and something else after it.
+    busy = bytearray(package.package(base, package.payload(head, program[:2048]))[0])
+    dev = Fake(busy)
+    assert load(dev, launcher, program, *use) == (None, whole) and dev.ran
+    middle = -(-len(stored) // 2048) * 2048 // 2 & ~0xFF
+    busy[package.HEADER + ZONE + middle + 9] = 0
+    dev = Fake(busy)
+    assert "in use" in load(dev, launcher, program, *use)[0] and not dev.writes
+
     # Almost full: larger blocks would go over the end.
-    big = program.ljust(package.ZONE_SIZE - len(head) - 32, b"\x55")
+    big = program.ljust(package.PROGRAM_SIZE - len(head) - 32, b"\x55")
     dev = Fake(base)
     assert load(dev, launcher, big, *use) == (None, whole) and dev.ran
+
+    # Only the option of the menu: same as if it was installed.
+    menu = open(out + "/menu.bin", "rb").read()
+    dev = Fake(vsb)
+    dev.menu = True
+    end, _ = load(dev, launcher, program, "--menu", out + "/menu.bin")
+    assert end is None and dev.ran is None
+    assert dev.ram == package.package(base, stored, menu)[0][package.HEADER :]
+    n = len(dev.writes)
+    assert load(dev, launcher, program, "--menu", out + "/menu.bin")[0] is None and len(dev.writes) == n
+    # And with the program, over another one that is installed.
+    for old in (base, package.package(base, package.payload(head, program[::-1]))[0]):
+        dev = Fake(old)
+        dev.menu = True
+        assert load(dev, launcher, program, "--menu", out + "/menu.bin", *use)[0] is None and dev.ran is None
+        assert dev.ram == package.package(base, stored, menu)[0][package.HEADER :]
+        assert min(dev.writes[-3:]) & 0x3FFFFFF < package.ZONE & 0x3FFFFFF, "hooks are not the last"
+    dev = Fake(base)
+    assert "does not have a program" in load(dev, launcher, program, "--menu", out + "/menu.bin")[0] and not dev.writes
+    changed = bytearray(vsb)
+    changed[package.HEADER + 0x61A00] ^= 1
+    dev = Fake(changed)
+    dev.menu = True
+    assert "not as expected" in load(dev, launcher, program, "--menu", out + "/menu.bin")[0]
+    assert all(a & 0x3FFFFFF >= package.MENU & 0x3FFFFFF for a in dev.writes), "hooks were changed"
 
     dev = Fake(base, noise=7)
     end, text = load(dev, launcher, program, *use)

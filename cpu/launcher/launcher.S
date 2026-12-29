@@ -38,6 +38,9 @@
 @ to hacktribe if it is not. After that there is no return, but turning the
 @ device off is enough to go back.
 @
+@ Also used by our launcher to start a program of the card, see
+@ cpu/src/apps/launcher. It works at any address, after those of the program.
+@
 @ Leaves the hardware as the SysEx loader of hacktribe does, which is what our
 @ startup code expects: MMU and caches on, vectors in ARM RAM, page table at
 @ 0x80004000 and peripherals with clock.
@@ -162,10 +165,10 @@ clean:
         STR   r1, [r0, #0x3C]
 
         LDR   r0, =PSC0
-        LDR   r1, =modules0
+        ADR   r1, modules0
         BL    enable_modules
         LDR   r0, =PSC1
-        LDR   r1, =modules1
+        ADR   r1, modules1
         BL    enable_modules
 
         LDR   r0, =EDMA0
