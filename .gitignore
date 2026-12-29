@@ -21,3 +21,4 @@ cpu/src/resources/bfin_ldr.h
 run.sh
 config.mk
 __pycache__/
+*.pdf
