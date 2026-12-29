@@ -271,7 +271,9 @@ class Spi(Device):
     def _finish(self):
         if self.done_at and self.m.now >= self.done_at:
             self.done_at = 0
-            self.rx = self.data
+            # Device never reports reception if SOMI is not a function pin.
+            if self.reg.get(0x14, 0) >> 11 & 1:
+                self.rx = self.data
 
     def vector(self):
         self._finish()

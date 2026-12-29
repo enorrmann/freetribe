@@ -53,7 +53,11 @@ under the terms of the GNU Affero General Public License as published by
 
 #define LCD_SPI_INT_CHANNEL 8
 #define LCD_SPI_INT_LEVEL SPI_INT_LEVEL_TX
-#define LCD_SPI_PIN_FUNC SPI_PIN_SIMO | SPI_PIN_CLK | SPI_PIN_CS0
+
+// Nothing comes back from the LCD, and SOMI is not connected to a pin. But
+// without it the end of a byte is never reported (TRM table 22-3).
+#define LCD_SPI_PIN_FUNC                                                       \
+    SPI_PIN_SIMO | SPI_PIN_SOMI | SPI_PIN_CLK | SPI_PIN_CS0
 
 #define LCD_SPI_DATA_FORMAT SPI_DATA_FORMAT0
 #define LCD_SPI_FREQ SPI_FREQ_30_MHZ
