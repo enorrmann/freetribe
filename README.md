@@ -27,20 +27,25 @@ application code with the Freetribe kernel.
 - Set and toggle LEDs, with brightness control for those with support.
 - Send commands to the Blackfin DSP and receive feedback.
 - Process audio based on control input.
-- Audio module API similar to many plugin formats.
+- Audio module API similar to many plugin formats, processed by blocks.
+
+These are tested on an emulator (`make test`), not yet on the device:
+
+- Fast access to the memory of the DSP through its Host DMA Port (`svc_ipc.h`).
+- SD card with file system, and playing or recording WAV files directly
+  (`svc_storage.h`, `svc_audio_file.h`).
+- USB sound card, 24 bit stereo at 48 kHz (`svc_usb_audio.h`).
+- Tasks with the interface of FreeRTOS (`FreeRTOS.h`).
+- Diagnostic firmware which measures the hardware (`make diag`).
+
+[architecture.md](architecture.md) explains how all of it works (in Spanish).
 
 ### Planned Features
 
 Some of these are in progress, most should be possible.
 
-- High speed DSP control via EMIFA/HostDMA.
-- DMA support for peripheral drivers.
-- USB driver.
-- SD card driver.
-- DSP block processing.
 - Memory protection.
 - Dynamic loading of apps and modules.
-- Preemptive scheduling using FreeRTOS.
 - Embedded Lua and MicroPython.
 - Support for sync ports.
 

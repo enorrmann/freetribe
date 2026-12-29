@@ -93,6 +93,10 @@ typedef void (*t_mmcsd_callback)(t_mmcsd_status status);
 
 void per_mmcsd_init(void);
 
+/// Times that the controller told the end of a busy card, see
+/// `per_mmcsd_poll`. Zero after a few writes means that it never does.
+uint32_t per_mmcsd_busy_events(void);
+
 /// Clock never exceeds `freq`. Returns the actual one.
 uint32_t per_mmcsd_set_clock(uint32_t freq);
 

@@ -388,10 +388,16 @@ def _disk(d, size, fat, cluster):
     return Fat(open(img, "rb").read())
 
 
-def _insert(m, disk, **kw):
+def _put(m, disk, **kw):
+    """Card in its place, nobody has looked at it yet."""
     n = len(disk.d) // 512
     m.sd.card = c = Card(blocks=n, **kw)
     c.data = {k: bytes(disk.d[512 * k : 512 * k + 512]) for k in range(n)}
+    return c
+
+
+def _insert(m, disk, **kw):
+    c = _put(m, disk, **kw)
     assert m.call("svc_storage_mount", ms=3000) == 0
     return c
 

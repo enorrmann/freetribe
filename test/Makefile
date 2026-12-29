@@ -5,7 +5,7 @@ IMAGE ?= bangcorrupt/freetribe:latest
 PYTHON ?= python3
 OUT := $(CURDIR)/build
 
-.PHONY: all build run dsp reference clean
+.PHONY: all build run dsp diag reference clean
 
 all: run dsp
 
@@ -25,6 +25,12 @@ reference:
 	mkdir -p $(OUT)
 	docker run --rm --network none -v "$(CURDIR)/..":/src:ro -v "$(OUT)":/out -v "$(abspath $(FREERTOS))":/freertos:ro --entrypoint bash $(IMAGE) /src/test/reference/build.sh
 	$(PYTHON) $(CURDIR)/test_rtos.py $(OUT)
+
+# Diagnostic firmware from start to end, about a minute.
+diag:
+	mkdir -p $(OUT)
+	docker run --rm --network none -v "$(CURDIR)/..":/src:ro -v "$(OUT)":/out --entrypoint bash $(IMAGE) /src/test/diag.sh
+	$(PYTHON) $(CURDIR)/test_diag.py $(OUT)
 
 clean:
 	rm -rf $(OUT)

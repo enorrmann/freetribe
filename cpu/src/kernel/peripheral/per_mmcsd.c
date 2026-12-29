@@ -129,6 +129,8 @@ static volatile uint32_t g_status;
 // any of the others.
 static uint32_t g_expected;
 static uint32_t g_errors;
+
+static volatile uint32_t g_busy_events = 0;
 static volatile bool g_dma_pending;
 static volatile bool g_dma_failed;
 
@@ -326,6 +328,8 @@ void per_mmcsd_poll(void) {
     _advance();
 }
 
+uint32_t per_mmcsd_busy_events(void) { return g_busy_events; }
+
 /// Leaves data logic as after reset, keeping bus width.
 void per_mmcsd_abort(void) {
 
@@ -404,8 +408,13 @@ static void _mmcsd_isr(void) {
 #endif
 
     uint32_t state = arm_irq_save();
-    g_status |= MMCSD_REG(MMCSD_MMCST0);
+    uint32_t status = MMCSD_REG(MMCSD_MMCST0);
+    g_status |= status;
     arm_irq_restore(state);
+
+    if (status & ST_BSYDNE) {
+        g_busy_events++;
+    }
 
     _advance();
 }

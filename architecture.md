@@ -639,6 +639,23 @@ para 8192. Refrescar de más nunca daña los datos y cuesta menos del 1 % del bu
 
 ## 10. Para confirmar en el equipo
 
+El firmware de diagnóstico (`cpu/src/apps/diag`) mide casi todo lo de la lista:
+
+```
+make diag                  # compila, optimizado
+make report PORT="puerto"  # lo manda por MIDI TRS y guarda report.txt
+```
+
+- Corre en RAM con hacktribe (rama `dev`). No escribe la flash, sólo lee su identificador.
+- El resultado sale en la pantalla, por MIDI y en `DIAG.TXT` en la tarjeta. Las líneas con
+  `!` son errores. Tarda unos 15 segundos y toca un tono de un segundo.
+- Escribe un archivo de 4 MB en la tarjeta y después lo borra.
+- Cualquier encoder mueve el texto. Al terminar queda como placa de sonido USB y anota los
+  cambios de los pines desconocidos: sirve para sacar y poner la tarjeta, o mover su traba.
+- `make -C test diag` lo corre entero en el emulador.
+
+Lo que hay que mirar:
+
 1. CLKIN del DSP y ciclos reales por bloque.
 2. SPI1 a 30 MHz sin errores.
 3. Host DMA: `FRDY` en GP6[1] y velocidad real.
