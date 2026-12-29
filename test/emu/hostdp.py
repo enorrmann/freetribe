@@ -57,7 +57,6 @@ class HostPort(Device):
             if self.left:
                 self.m.after(self.drain, self._fill)
             else:
-                self.status |= DONE
                 self.m.after(self.isr, self._complete)
         return v
 
@@ -121,7 +120,9 @@ class HostPort(Device):
         self.fifo = list(struct.unpack("<16H", d))
         self.addr += 2 * self.DEPTH
         self.left -= self.DEPTH
-        self.status = self.status & ~EMPTY | FULL
+        # As the device does: one word is at the output, so it is only full if
+        # there is another one to take its place.
+        self.status = self.status & ~EMPTY | (FULL if self.left else DONE)
 
     def _complete(self):
         """Interrupt handler of the DSP."""

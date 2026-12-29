@@ -73,6 +73,10 @@ under the terms of the GNU Affero General Public License as published by
 #define HOST_DMA_COMPLETE (1 << 3)
 #define HOST_ALLOW_CONFIG (1 << 7)
 
+// Nothing else will come, what is in the FIFO is the end of the transfer. It is
+// not full then, one word is already at the output. Seen on the device.
+#define HOST_READ_LAST (1 << 15)
+
 // Manual only asks for ALLOW_CNFG before a new transfer. DMA_RDY and the FIFO
 // flags still belong to the previous one until the DSP sets DMA_CMPLT, so a
 // read which follows a write could take its data for ours.
@@ -103,7 +107,8 @@ static uint32_t g_errors;
 
 /*----- Static function prototypes -----------------------------------*/
 
-static bool _host_wait(uint32_t mask);
+static bool _host_test(uint32_t mask, uint32_t other);
+static bool _host_wait(uint32_t mask, uint32_t other);
 static t_status _host_configure(uint16_t config, uint32_t dsp_address,
                                 uint32_t length);
 static t_status _host_check(const void *buffer, uint32_t length);
@@ -147,7 +152,7 @@ t_status dev_dsp_host_write(uint32_t dsp_address, const void *src,
 
         for (; part; part -= HOST_PORT_BURST) {
 
-            if (!_host_wait(HOST_FIFO_EMPTY)) {
+            if (!_host_wait(HOST_FIFO_EMPTY, 0)) {
                 return _host_failed();
             }
 
@@ -181,7 +186,7 @@ t_status dev_dsp_host_read(uint32_t dsp_address, void *dest, uint32_t length) {
 
         for (; part; part -= HOST_PORT_BURST) {
 
-            if (!_host_wait(HOST_FIFO_FULL)) {
+            if (!_host_wait(HOST_FIFO_FULL, HOST_READ_LAST)) {
                 return _host_failed();
             }
 
@@ -198,15 +203,23 @@ uint32_t dev_dsp_host_errors(void) { return g_errors; }
 
 /*----- Static function implementations ------------------------------*/
 
-/// Wait until all bits in mask are set.
-static bool _host_wait(uint32_t mask) {
+static bool _host_test(uint32_t mask, uint32_t other) {
+
+    uint32_t status = HOST_PORT_COMMAND;
+
+    return !(status & HOST_RESERVED) &&
+           ((status & mask) == mask || status & other);
+}
+
+/// Wait until all bits in mask are set, or any of the others.
+static bool _host_wait(uint32_t mask, uint32_t other) {
 
     t_delay_state timeout;
     bool expired;
 
     // Usually true the first time, do not pay for the timer.
     for (uint32_t i = 0; i < 16; i++) {
-        if ((HOST_PORT_COMMAND & (HOST_RESERVED | mask)) == mask) {
+        if (_host_test(mask, other)) {
             return true;
         }
     }
@@ -218,7 +231,7 @@ static bool _host_wait(uint32_t mask) {
         // all of it.
         expired = delay_us(&timeout);
 
-        if ((HOST_PORT_COMMAND & (HOST_RESERVED | mask)) == mask) {
+        if (_host_test(mask, other)) {
             return true;
         }
     } while (!expired);
@@ -229,7 +242,7 @@ static bool _host_wait(uint32_t mask) {
 static t_status _host_configure(uint16_t config, uint32_t dsp_address,
                                 uint32_t length) {
 
-    if (!_host_wait(HOST_IDLE)) {
+    if (!_host_wait(HOST_IDLE, 0)) {
         return ERROR;
     }
 
@@ -241,7 +254,7 @@ static t_status _host_configure(uint16_t config, uint32_t dsp_address,
     HOST_PORT_COMMAND = 0;
     HOST_PORT_COMMAND = 0;
 
-    return _host_wait(HOST_DMA_READY) ? SUCCESS : ERROR;
+    return _host_wait(HOST_DMA_READY, 0) ? SUCCESS : ERROR;
 }
 
 static t_status _host_check(const void *buffer, uint32_t length) {
