@@ -22,6 +22,7 @@ from time import sleep, time
 import package
 
 CHUNK = 256
+BLOCK = 2048  # Of those written while hacktribe runs, about one per second.
 WRITE_COMPLETE = 0x21
 EXECUTE = 0x80000000  # Entry of the loader, which copies the program to SDRAM.
 END = "End of report"
@@ -29,7 +30,6 @@ TIMEOUT = 5  # Seconds without an answer.
 
 HANDLER = 0xC0170848  # Of hacktribe, executes the address that it receives.
 ALIAS = 0x4000000  # Same memory without cache, if the device has it there.
-LOAD_ERRORS = (0x22, 0x24)
 
 
 def send(e2, mido, syx_enc, code, wait=1):
@@ -77,17 +77,22 @@ def progress(done, total, start):
 
 def store(e2, stored, at):
     """Write launcher and program where SYSTEM.VSB would leave them."""
-    for a in (0, len(stored) // 2 & ~0xFF, len(stored) - CHUNK & ~0xFF):
+    # The device answered 0x26 to a last part that was shorter than the others,
+    # and did not store it. What is added is what the empty part already has.
+    size = BLOCK if -(-len(stored) // BLOCK) * BLOCK <= package.ZONE_SIZE else CHUNK
+    stored = stored.ljust(-(-len(stored) // size) * size, b"\xff")
+
+    for a in (0, len(stored) // 2 & ~0xFF, len(stored) - CHUNK):
         now = bytes(e2.read_cpu_ram(at + a, CHUNK))[:CHUNK]
-        if now.strip(b"\xff") and now != stored[a : a + CHUNK].ljust(CHUNK, b"\xff"):
+        if now.strip(b"\xff") and now != stored[a : a + CHUNK]:
             sys.exit("That memory is in use. Turn the device off and on, then try again.")
 
     start = time()
-    for a in range(0, len(stored), CHUNK):
-        answer = e2.write_cpu_ram(at + a, stored[a : a + CHUNK])
-        if len(answer) > 6 and answer[6] in LOAD_ERRORS:
-            sys.exit(f"\nPart {a // CHUNK} was not accepted")
-        progress(min(a + CHUNK, len(stored)), len(stored), start)
+    for a in range(0, len(stored), size):
+        answer = e2.write_cpu_ram(at + a, stored[a : a + size])
+        if len(answer) < 7 or answer[6] != WRITE_COMPLETE:
+            sys.exit(f"\nPart {a // size} was not accepted: {[hex(x) for x in answer]}")
+        progress(a + size, len(stored), start)
     print()
 
 

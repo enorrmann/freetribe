@@ -29,6 +29,7 @@ class Fake:
         self.alias, self.noise = alias, noise
         self.loader, self.got, self.ran = False, bytearray(), None
         self.queue, self.at, self.writes = [], None, []
+        self.sizes = (256, 2048)  # The ones that a device has accepted.
 
     def put(self, data):
         self.queue.append(mido.Message("sysex", data=data))
@@ -70,9 +71,11 @@ class Fake:
             self.reply(0x52, 0, 0, *syx_enc(data))
         elif c == 0x53:
             self.at = struct.unpack("<II", bytes(syx_dec(body))[:8])
-            self.reply(0x23)
+            self.reply(0x21)
         elif c == 0x54:
             a, n = self.at
+            if n not in self.sizes:
+                return self.reply(0x26)
             i = self.where(a)
             assert ZONE <= i and i + n <= ZONE + package.ZONE_SIZE, hex(a)
             data = bytearray(bytes(syx_dec(body))[:n])
@@ -81,7 +84,7 @@ class Fake:
                 data[5] ^= 1
             self.ram[i : i + n] = data
             self.writes.append(a)
-            self.reply(0x23)
+            self.reply(0x21)
         elif c == 0x57:
             a = struct.unpack("<I", bytes(syx_dec(body))[:4])[0]
             assert a == package.ZONE, hex(a)
@@ -136,6 +139,16 @@ def main():
         assert load(dev, launcher, program, *use) == (None, whole) and dev.ran
         assert dev.ram == vsb[package.HEADER :], "not what SYSTEM.VSB has"
         assert all((a >= 0xC4000000) == alias for a in dev.writes)
+
+    # Something that is not accepted ends it, and nothing is launched.
+    dev = Fake(base)
+    dev.sizes = ()
+    assert "not accepted" in load(dev, launcher, program, *use)[0] and dev.ran is None
+
+    # Almost full: larger blocks would go over the end.
+    big = program.ljust(package.ZONE_SIZE - len(head) - 32, b"\x55")
+    dev = Fake(base)
+    assert load(dev, launcher, big, *use) == (None, whole) and dev.ran
 
     dev = Fake(base, noise=7)
     end, text = load(dev, launcher, program, *use)

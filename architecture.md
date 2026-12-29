@@ -596,8 +596,19 @@ La primera vez, el diagnóstico copia toda la flash a `FLASH.BIN` en la tarjeta 
 para controlarla. Si el archivo ya existe no lo toca: cuenta los bytes que cambiaron desde
 entonces en el sector de arranque, el firmware y los datos.
 
+**Probado en el equipo, desde la RAM** [M]: el lanzador saltó desde hacktribe `dev`, Freetribe
+arrancó y el diagnóstico completo dio 0 errores. En un intento anterior faltaba un bloque:
+el lanzador vio que el CRC no coincidía y volvió a hacktribe, que siguió andando. Eran los
+mismos bytes que lleva `SYSTEM.VSB`. **Instalado en la flash todavía no se probó.**
+
+- `make try` tarda cerca de un minuto. Mientras tanto hacktribe muestra `Working...`.
+- hacktribe contesta `0x21` si guardó el bloque y `0x26` si no, con `Receive MIDI Error` en
+  la pantalla. Rechazó un último bloque de 1504 bytes después de 50 de 2048, y lo aceptó
+  completado a 2048. La razón no se conoce [?], así que `load.py` manda todos iguales.
+- La copia sin caché de la DDR en `0xC4000000` existe y es lo que usa `load.py`. [M]
+
 `make -C test diag` prueba todo en el emulador, desde el código de hacktribe que atiende
-`0x57`. El emulador no modela las cachés: esa parte sólo se confirma en el equipo.
+`0x57`.
 
 `build/SYSTEM.VSB` contiene firmware de Korg, no es para publicar.
 
