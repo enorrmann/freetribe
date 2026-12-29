@@ -46,6 +46,7 @@ under the terms of the GNU Affero General Public License as published by
 
 #include "dev_dsp.h"
 
+#include "ft_arm.h"
 #include "ft_error.h"
 #include "ring_buffer.h"
 
@@ -108,14 +109,17 @@ static char dsp_spi_tx_rbmem[DSP_SPI_TX_BUF_LEN];
 static uint8_t g_dsp_spi_tx_byte;
 static uint8_t g_dsp_spi_rx_byte;
 
-// True while a byte is on the wire.
+// True while a byte is on the wire, or while the flash owns the bus.
 volatile static bool g_dsp_spi_busy = false;
+
+static bool g_dsp_queue_ready = false;
 
 /*----- Extern variable definitions ----------------------------------*/
 
 /*----- Static function prototypes -----------------------------------*/
 
 static void _dsp_spi_init(void);
+static void _dsp_spi_bus_init(void);
 static void _dsp_spi_start(uint8_t byte);
 static void _dsp_spi_callback(void);
 
@@ -134,6 +138,9 @@ void dev_dsp_spi_tx_enqueue(uint8_t *p_byte) {
 
     uint8_t byte;
 
+    // More than one task can send.
+    uint32_t state = arm_irq_save();
+
     // Callers check for space first, see `dev_dsp_spi_tx_free`.
     ring_buffer_put(dsp_spi_tx_rbd, p_byte);
 
@@ -141,6 +148,8 @@ void dev_dsp_spi_tx_enqueue(uint8_t *p_byte) {
     if (!g_dsp_spi_busy && ring_buffer_get(dsp_spi_tx_rbd, &byte) == SUCCESS) {
         _dsp_spi_start(byte);
     }
+
+    arm_irq_restore(state);
 }
 
 int dev_dsp_spi_rx_dequeue(uint8_t *p_byte) {
@@ -157,17 +166,73 @@ uint32_t dev_dsp_spi_tx_free(void) {
 /// Clock a byte out of the DSP, unless a transfer is already doing so.
 void dev_dsp_spi_poll(void) {
 
+    uint32_t state = arm_irq_save();
+
     if (!g_dsp_spi_busy) {
         _dsp_spi_start(0x00);
     }
+
+    arm_irq_restore(state);
+}
+
+/**
+ * @brief   Take SPI1 away from the DSP.
+ *
+ * Flash is on the same bus. Messages for the DSP are still accepted while
+ * the bus is taken, and leave when it is released.
+ *
+ * Keep it short, the DSP can not answer meanwhile.
+ */
+void dev_dsp_spi_acquire(void) {
+
+    _dsp_spi_bus_init();
+
+    while (true) {
+
+        uint32_t state = arm_irq_save();
+
+        bool taken = !g_dsp_spi_busy;
+
+        if (taken) {
+            g_dsp_spi_busy = true;
+        }
+
+        arm_irq_restore(state);
+
+        if (taken) {
+            return;
+        }
+    }
+}
+
+/// Give SPI1 back to the DSP, send what was queued.
+void dev_dsp_spi_release(void) {
+
+    uint8_t byte;
+    uint32_t state = arm_irq_save();
+
+    if (g_dsp_queue_ready &&
+        ring_buffer_get(dsp_spi_tx_rbd, &byte) == SUCCESS) {
+
+        _dsp_spi_start(byte);
+
+    } else {
+        g_dsp_spi_busy = false;
+    }
+
+    arm_irq_restore(state);
 }
 
 void dev_dsp_spi_tx_boot(const uint8_t *buffer, uint32_t length) {
+
+    dev_dsp_spi_acquire();
 
     per_spi_chip_format(DSP_SPI, DSP_SPI_BOOT_DATA_FORMAT, DSP_SPI_CHIP_SELECT,
                         DSP_SPI_CSHOLD);
 
     per_spi1_tx_wait(buffer, length);
+
+    dev_dsp_spi_release();
 }
 
 // True puts DSP in reset.
@@ -178,11 +243,9 @@ void dev_dsp_reset(bool state) {
 
 /*----- Static function implementations ------------------------------*/
 
-static void _dsp_spi_init(void) {
+// SPI 1 is also used for flash, whoever comes first sets it up.
+static void _dsp_spi_bus_init(void) {
 
-    /// TODO: SPI1 requires mutex to coordinate flash access.
-    //
-    // SPI 1 also used for flash.
     if (!per_spi_initialised(DSP_SPI)) {
 
         t_spi_config config = {
@@ -195,6 +258,11 @@ static void _dsp_spi_init(void) {
 
         per_spi_init(&config);
     }
+}
+
+static void _dsp_spi_init(void) {
+
+    _dsp_spi_bus_init();
 
     t_spi_format boot_format = {
         .instance = DSP_SPI,
@@ -231,6 +299,8 @@ static void _dsp_spi_init(void) {
         // A byte is always received for each byte sent,
         // so receive is the only event we need.
         per_spi_register_callback(DSP_SPI, SPI_RX_COMPLETE, _dsp_spi_callback);
+
+        g_dsp_queue_ready = true;
     }
 }
 

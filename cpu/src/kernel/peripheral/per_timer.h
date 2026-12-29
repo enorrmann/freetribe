@@ -68,6 +68,8 @@ void timer_init(t_timer_config config);
 
 uint32_t timer_count_get(uint32_t base_addr);
 
+uint32_t timer_system_int(uint32_t base_addr);
+
 #ifdef __cplusplus
 }
 #endif

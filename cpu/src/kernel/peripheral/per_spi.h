@@ -137,6 +137,11 @@ void per_spi_register_callback(uint8_t instance, t_spi_event event,
 
 void per_spi_tx_poll(uint8_t instance, const uint8_t *buffer, uint32_t length);
 
+void per_spi_transaction(uint8_t instance, uint8_t data_format,
+                         uint8_t chip_select, const uint8_t *command,
+                         uint32_t command_length, const uint8_t *tx_buffer,
+                         uint8_t *rx_buffer, uint32_t length);
+
 /// Count of timeout, desync and overrun errors since boot.
 uint32_t per_spi_errors(uint8_t instance);
 

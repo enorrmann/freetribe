@@ -297,6 +297,58 @@ void per_spi_tx_poll(uint8_t instance, const uint8_t *buffer,
     }
 }
 
+/*
+ * Blocking transaction, chip select is held from first to last byte.
+ *
+ * Command is sent, then `length` bytes are exchanged. Either data buffer can
+ * be NULL. Must not be used while an interrupt driven transfer is active.
+ *
+ * Chip select is released by the last byte, sent with CSHOLD clear. Writing
+ * the control field on its own does not start a transfer, so it is not
+ * documented to release a chip select that is held (TRM 22.3.13).
+ */
+void per_spi_transaction(uint8_t instance, uint8_t data_format,
+                         uint8_t chip_select, const uint8_t *command,
+                         uint32_t command_length, const uint8_t *tx_buffer,
+                         uint8_t *rx_buffer, uint32_t length) {
+
+    uint32_t address = g_spi[instance].address;
+
+    uint32_t total = command_length + length;
+
+    // Chip selects idle high, a zero in CSNR drives the pin low.
+    uint32_t control = ((uint32_t)data_format << SPI_SPIDAT1_DFSEL_SHIFT) |
+                       ((uint32_t)(chip_select ^ 0xff) << 16);
+
+    // Drop anything left by previous transfers.
+    if (SPIIntStatus(address, SPI_RECV_INT)) {
+        SPIDataReceive(address);
+    }
+
+    for (uint32_t i = 0; i < total; i++) {
+
+        uint8_t byte = 0;
+
+        if (i < command_length) {
+            byte = command[i];
+        } else if (tx_buffer != NULL) {
+            byte = tx_buffer[i - command_length];
+        }
+
+        HWREG(address + SPI_SPIDAT1) =
+            control | byte | (i + 1 < total ? SPI_SPIDAT1_CSHOLD : 0);
+
+        while (!SPIIntStatus(address, SPI_RECV_INT))
+            ;
+
+        byte = SPIDataReceive(address);
+
+        if (i >= command_length && rx_buffer != NULL) {
+            rx_buffer[i - command_length] = byte;
+        }
+    }
+}
+
 uint32_t per_spi_errors(uint8_t instance) { return g_spi[instance].errors; }
 
 /// TODO: Do these non-interrupt functions work
@@ -308,8 +360,10 @@ void per_spi_tx(uint32_t spi_base, uint8_t *p_tx, uint32_t len) {
 
     int i;
 
-    while (SPIIntStatus(spi_base, SPI_RECV_INT))
-        ;
+    // Drop anything left by previous transfers, waiting would never end.
+    if (SPIIntStatus(spi_base, SPI_RECV_INT)) {
+        SPIDataReceive(spi_base);
+    }
 
     for (i = 0; i < len; i++) {
         while (!SPIIntStatus(spi_base, SPI_TRANSMIT_INT))
@@ -329,8 +383,10 @@ void per_spi_rx(uint32_t spi_base, uint8_t *p_rx, uint32_t len) {
     int i;
     uint8_t tx = 0;
 
-    while (SPIIntStatus(spi_base, SPI_RECV_INT))
-        ;
+    // Drop anything left by previous transfers, waiting would never end.
+    if (SPIIntStatus(spi_base, SPI_RECV_INT)) {
+        SPIDataReceive(spi_base);
+    }
 
     for (i = 0; i < len; i++) {
         while (!SPIIntStatus(spi_base, SPI_TRANSMIT_INT))

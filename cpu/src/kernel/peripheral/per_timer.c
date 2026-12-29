@@ -45,6 +45,11 @@ under the terms of the GNU Affero General Public License as published by
 
 /*----- Macros -------------------------------------------------------*/
 
+// Missing in library, T64P3_ALL in TRM table 11-1.
+#ifndef SYS_INT_TIMR3_ALL
+#define SYS_INT_TIMR3_ALL 96
+#endif
+
 /*----- Typedefs -----------------------------------------------------*/
 
 /*----- Static variable definitions ----------------------------------*/
@@ -72,30 +77,51 @@ void timer_init(t_timer_config config) {
     // Set period.
     TimerPeriodSet(config.base_addr, TMR_TIMER12, config.period);
 
-    // Enable continuous timer.
-    TimerEnable(config.base_addr, TMR_TIMER12, TMR_ENABLE_CONT);
-
-    // Configure interrupt in AINTC.
-    if (config.p_isr) {
-
-        // Register interrupt service routine.
-        IntRegister(SYS_INT_TINT12_0, config.p_isr);
-
-        // Set interrupt channel
-        IntChannelSet(SYS_INT_TINT12_0, config.int_chan);
-
-        // Enable system interrupts for timer.
-        IntSystemEnable(SYS_INT_TINT12_0);
-    }
-
-    // Enable specified interrupts.
-    TimerIntEnable(config.base_addr, config.int_flags);
-
     // Clear all interrupts.
     TimerIntStatusClear(config.base_addr, TMR_INTSTAT12_TIMER_NON_CAPT |
                                               TMR_INTSTAT12_TIMER_CAPT |
                                               TMR_INTSTAT34_TIMER_NON_CAPT |
                                               TMR_INTSTAT34_TIMER_CAPT);
+
+    // Enable specified interrupts.
+    TimerIntEnable(config.base_addr, config.int_flags);
+
+    // Configure interrupt in AINTC.
+    if (config.p_isr) {
+
+        uint32_t system_int = timer_system_int(config.base_addr);
+
+        // Register interrupt service routine.
+        IntRegister(system_int, config.p_isr);
+
+        // Set interrupt channel
+        IntChannelSet(system_int, config.int_chan);
+
+        // Enable system interrupts for timer.
+        IntSystemEnable(system_int);
+    }
+
+    // Enable continuous timer, last so the first period is complete.
+    TimerEnable(config.base_addr, TMR_TIMER12, TMR_ENABLE_CONT);
+}
+
+/// AINTC event of the lower half of each timer (TRM table 11-1).
+uint32_t timer_system_int(uint32_t base_addr) {
+
+    switch (base_addr) {
+
+    case SOC_TMR_1_REGS:
+        return SYS_INT_TINT12_1;
+
+    case SOC_TMR_2_REGS:
+        return SYS_INT_TIMR2_ALL;
+
+    case SOC_TMR_3_REGS:
+        return SYS_INT_TIMR3_ALL;
+
+    default:
+        return SYS_INT_TINT12_0;
+    }
 }
 
 uint32_t timer_count_get(uint32_t base_addr) {

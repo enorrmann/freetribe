@@ -34,24 +34,17 @@ under the terms of the GNU Affero General Public License as published by
  *  @brief  Flash memory device driver.
  */
 
-/// TODO: Rework to use new SPI driver.
-
-/// TODO: Flash access is very slow.
-//          Possible issue with SPI clock.
-//              Check if fixed now cache enabled.
-
 /*----- Includes -----------------------------------------------------*/
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 
 #include "ft_error.h"
-#include "soc_AM1808.h" // Only needed for SPI1_BASE.
 
 #include "per_spi.h"
 
+#include "dev_dsp.h"
 #include "dev_flash.h"
 
 /// TODO: Use device layer delay, or SPI peripheral timing.
@@ -59,8 +52,14 @@ under the terms of the GNU Affero General Public License as published by
 
 /*----- Macros -------------------------------------------------------*/
 
-#define SPI_FLASH_BASE SPI1_BASE
-#define SPI_FLASH_CS 0x1
+// Flash shares SPI1 with the DSP, each has its own chip select and format.
+#define FLASH_SPI SPI_1
+#define FLASH_SPI_CHIP_SELECT 1
+#define FLASH_SPI_DATA_FORMAT 3
+#define FLASH_SPI_CHAR_LENGTH 8
+
+// FLASH_READ has no dummy byte, which limits its clock.
+#define FLASH_SPI_FREQ SPI_FREQ_30_MHZ
 
 /// TODO: typedef enum {} t_flash_command;
 #define WRITE_IN_PROGRESS 0x01
@@ -70,57 +69,47 @@ under the terms of the GNU Affero General Public License as published by
 
 #define FLASH_PAGE_PROGRAM 0x02
 #define FLASH_READ 0x03
-#define FLASH_WRITE_DISABLE 0x04
 #define FLASH_WRITE_ENABLE 0x06
 #define FLASH_SECTOR_ERASE 0x20
-#define FLASH_BLOCK_32_ERASE 0x52
-#define FLASH_BLOCK_64_ERASE 0xd8
 
 #define FLASH_READ_STATUS 0x05
-#define FLASH_READ_CONFIG 0x15
 #define FLASH_READ_SECURITY 0x2b
-#define FLASH_READ_LOCK 0x2d
-#define FLASH_READ_SPB_LOCK 0xa7
-#define FLASH_READ_SPB 0xe2
-#define FLASH_ERASE_SPB 0xe4
-#define FLASH_READ_DPB 0xe0
+#define FLASH_READ_ID 0x9f
 #define FLASH_GANG_BLOCK_UNLOCK 0x98
 
 #define PAGE_LENGTH 0x100
 #define SECTOR_LENGTH 0x1000
-#define PAGES_PER_SECTOR 0x10
 
-#define SECTOR_OFFSET_MASK 0xfff
-#define SECTOR_INDEX_SHIFT 0xc
+#define SECTOR_OFFSET_MASK (SECTOR_LENGTH - 1)
+
+// Reads are divided so the DSP does not wait long for the bus.
+#define READ_LENGTH 0x100
+
+// Erasing a sector is the slowest of the operations used here.
+#define FLASH_TIMEOUT_US 1000000
 
 /*----- Typedefs -----------------------------------------------------*/
 
 /*----- Static variable definitions ----------------------------------*/
 
-static uint8_t g_sector_buffer[SECTOR_LENGTH] = {0};
+static uint8_t g_sector_buffer[SECTOR_LENGTH];
 
 /*----- Static function prototypes -----------------------------------*/
 
-void _flash_command(uint8_t cmd);
-void _flash_address(uint32_t address);
-void _flash_address_32bit(uint32_t address);
-void _flash_tx(uint8_t *p_tx, uint32_t len);
-void _flash_rx(uint8_t *p_rx, uint32_t len);
-void _sector_erase(uint32_t sector_addr);
-void _sector_write(uint32_t dest, uint8_t *p_src);
-void _page_program(uint32_t dest, uint8_t *p_src);
-bool _write_enable(void);
-uint8_t _read_status(void);
-uint8_t _read_security(void);
-uint16_t _read_lock(void);
-uint8_t _read_spb_lock(void);
-bool _read_spb(uint32_t addr);
-bool _read_dpb(uint32_t addr);
-void _erase_spb(void);
-void _write_disable(void);
-void _gang_block_unlock(void);
-void _flash_chip_select(bool state);
-bool _flash_busy(void);
+static void _flash_transfer(const uint8_t *p_command, uint32_t command_length,
+                            const uint8_t *p_tx, uint8_t *p_rx, uint32_t len);
+static void _flash_command(uint8_t command);
+static void _flash_command_address(uint8_t command, uint32_t address,
+                                   const uint8_t *p_tx, uint8_t *p_rx,
+                                   uint32_t len);
+
+static uint8_t _read_register(uint8_t command);
+static t_status _flash_wait(void);
+static t_status _write_enable(void);
+static t_status _sector_erase(uint32_t address);
+static t_status _sector_program(uint32_t address, const uint8_t *p_src);
+static t_status _sector_modify(uint32_t address, uint32_t offset,
+                               const uint8_t *p_src, uint32_t len);
 
 /*----- Extern variable definitions ----------------------------------*/
 
@@ -128,426 +117,277 @@ bool _flash_busy(void);
 
 t_status dev_flash_init(void) {
 
-    // per_spi1_init(); // Flash
+    t_spi_format format = {
+        .instance = FLASH_SPI,
+        .index = FLASH_SPI_DATA_FORMAT,
+        .freq = FLASH_SPI_FREQ,
+        .char_length = FLASH_SPI_CHAR_LENGTH,
+    };
+
+    // Sets up the bus, if the DSP did not do it before.
+    dev_dsp_spi_acquire();
+
+    per_spi_set_data_format(&format);
+
+    dev_dsp_spi_release();
 
     return SUCCESS;
 }
 
-void flash_read(uint32_t src, uint8_t *p_dest, uint32_t len) {
+/// JEDEC manufacturer, memory type and density. 0 or 0xffffff if no answer.
+uint32_t flash_id(void) {
+
+    uint8_t command = FLASH_READ_ID;
+    uint8_t id[3];
+
+    _flash_transfer(&command, 1, NULL, id, sizeof(id));
+
+    return ((uint32_t)id[0] << 16) | ((uint32_t)id[1] << 8) | id[2];
+}
+
+t_status flash_read(uint32_t src, uint8_t *p_dest, uint32_t len) {
 
     // Wait for any write operations to complete.
-    while (_flash_busy())
-        ;
+    t_status result = _flash_wait();
 
-    // Assert chip select.
-    _flash_chip_select(true);
+    while (result == SUCCESS && len) {
 
-    // Send read command.
-    _flash_command(FLASH_READ);
+        uint32_t length = len < READ_LENGTH ? len : READ_LENGTH;
 
-    // Send source address.
-    _flash_address(src);
+        _flash_command_address(FLASH_READ, src, NULL, p_dest, length);
 
-    // Receive data.
-    _flash_rx(p_dest, len);
+        src += length;
+        p_dest += length;
+        len -= length;
+    }
 
-    // Release chip select.
-    _flash_chip_select(false);
+    return result;
 }
 
-void flash_write(uint32_t dest, uint8_t *p_src, uint32_t len) {
+/**
+ * @brief   Write to flash, keeping the rest of the sectors involved.
+ *
+ * Contents of a whole sector are lost if power fails during the operation.
+ */
+t_status flash_write(uint32_t dest, const uint8_t *p_src, uint32_t len) {
 
-    uint16_t sector_offset = dest & SECTOR_OFFSET_MASK;
+    t_status result = SUCCESS;
 
-    // If destination address not sector aligned.
-    if (sector_offset) {
+    while (result == SUCCESS && len) {
 
-        // Start address of target sector.
-        dest -= sector_offset;
+        uint32_t offset = dest & SECTOR_OFFSET_MASK;
+        uint32_t length = SECTOR_LENGTH - offset;
 
-        // Number of bytes to copy.
-        uint16_t copy_length = SECTOR_LENGTH - sector_offset;
-
-        // Read target sector.
-        flash_read(dest, g_sector_buffer, SECTOR_LENGTH);
-
-        // Copy source data to sector buffer.
-        memcpy(g_sector_buffer + sector_offset, p_src, copy_length);
-
-        _sector_erase(dest);
-
-        _sector_write(dest, g_sector_buffer);
-
-        p_src += copy_length;
-        dest += SECTOR_LENGTH;
-        len -= copy_length;
-
-        // Handle underflow.
-        if ((int32_t)len < 0) {
-            len = 0;
+        if (length > len) {
+            length = len;
         }
-    }
 
-    // Write complete sectors.
-    while (len >> SECTOR_INDEX_SHIFT) {
+        if (length == SECTOR_LENGTH) {
 
-        _sector_erase(dest);
+            result = _sector_erase(dest);
 
-        _sector_write(dest, p_src);
-
-        p_src += SECTOR_LENGTH;
-        dest += SECTOR_LENGTH;
-        len -= SECTOR_LENGTH;
-    }
-
-    // If partial final sector.
-    if (len) {
-
-        // Read target sector.
-        flash_read(dest, g_sector_buffer, SECTOR_LENGTH);
-
-        // Copy source data to sector buffer.
-        memcpy(g_sector_buffer, p_src, len);
-
-        _sector_erase(dest);
-
-        _sector_write(dest, g_sector_buffer);
-    }
-}
-
-bool flash_verify(uint32_t flash_addr, uint8_t *p_ram_data, uint32_t len) {
-
-    bool verified = true;
-    uint16_t i;
-
-    while (len > SECTOR_LENGTH) {
-
-        // Read data from flash (does not need to be sector aligned).
-        flash_read(flash_addr, g_sector_buffer, SECTOR_LENGTH);
-
-        for (i = 0; i < SECTOR_LENGTH; i++) {
-
-            if (g_sector_buffer[i] != p_ram_data[i]) {
-                verified = false;
+            if (result == SUCCESS) {
+                result = _sector_program(dest, p_src);
             }
+
+        } else {
+            result = _sector_modify(dest - offset, offset, p_src, length);
         }
 
-        p_ram_data += SECTOR_LENGTH;
-        flash_addr += SECTOR_LENGTH;
-        len -= SECTOR_LENGTH;
+        p_src += length;
+        dest += length;
+        len -= length;
     }
 
-    flash_read(flash_addr, g_sector_buffer, len);
+    return result;
+}
 
-    for (i = 0; i < len; i++) {
+bool flash_verify(uint32_t flash_addr, const uint8_t *p_ram_data,
+                  uint32_t len) {
 
-        if (g_sector_buffer[i] != p_ram_data[i]) {
-            verified = false;
+    uint8_t buffer[64];
+
+    while (len) {
+
+        uint32_t length = len < sizeof(buffer) ? len : sizeof(buffer);
+
+        if (flash_read(flash_addr, buffer, length) != SUCCESS ||
+            memcmp(buffer, p_ram_data, length) != 0) {
+
+            return false;
         }
+
+        p_ram_data += length;
+        flash_addr += length;
+        len -= length;
     }
 
-    return verified;
+    return true;
 }
 
-void flash_erase(uint32_t address, uint32_t len) {
+/// Erase a range, keeping the rest of the first and last sectors.
+t_status flash_erase(uint32_t address, uint32_t len) {
 
-    uint16_t sector_offset = address & SECTOR_OFFSET_MASK;
+    t_status result = SUCCESS;
 
-    // If destination address not sector aligned.
-    if (sector_offset) {
+    while (result == SUCCESS && len) {
 
-        // Start address of target sector.
-        address -= sector_offset;
+        uint32_t offset = address & SECTOR_OFFSET_MASK;
+        uint32_t length = SECTOR_LENGTH - offset;
 
-        // Number of bytes to set.
-        uint16_t set_length = SECTOR_LENGTH - sector_offset;
+        if (length > len) {
+            length = len;
+        }
 
-        // Read target sector.
-        flash_read(address, g_sector_buffer, SECTOR_LENGTH);
+        if (length == SECTOR_LENGTH) {
+            result = _sector_erase(address);
+        } else {
+            result = _sector_modify(address - offset, offset, NULL, length);
+        }
 
-        memset(g_sector_buffer + sector_offset, 0xff, set_length);
-
-        _sector_erase(address);
-
-        _sector_write(address, g_sector_buffer);
-
-        address += SECTOR_LENGTH;
-        len -= set_length;
+        address += length;
+        len -= length;
     }
 
-    while (address >> SECTOR_INDEX_SHIFT) {
-
-        _sector_erase(address);
-
-        address += SECTOR_LENGTH;
-        len -= SECTOR_LENGTH;
-    }
-
-    if (len) {
-
-        flash_read(address, g_sector_buffer, SECTOR_LENGTH);
-
-        memset(g_sector_buffer, 0xff, len);
-
-        _sector_erase(address);
-
-        _sector_write(address, g_sector_buffer);
-    }
+    return result;
 }
 
-void flash_unlock(void) { _gang_block_unlock(); }
+void flash_unlock(void) {
+
+    if (_write_enable() == SUCCESS) {
+
+        _flash_command(FLASH_GANG_BLOCK_UNLOCK);
+        _flash_wait();
+    }
+}
 
 /*----- Static function implementations ------------------------------*/
 
-void _sector_write(uint32_t dest, uint8_t *p_src) {
+static void _flash_transfer(const uint8_t *p_command, uint32_t command_length,
+                            const uint8_t *p_tx, uint8_t *p_rx, uint32_t len) {
 
-    uint8_t i;
+    dev_dsp_spi_acquire();
 
-    for (i = 0; i < PAGES_PER_SECTOR; i++) {
+    per_spi_transaction(FLASH_SPI, FLASH_SPI_DATA_FORMAT, FLASH_SPI_CHIP_SELECT,
+                        p_command, command_length, p_tx, p_rx, len);
 
-        _page_program(dest, p_src);
-
-        dest += PAGE_LENGTH;
-        p_src += PAGE_LENGTH;
-    }
+    dev_dsp_spi_release();
 }
 
-void _sector_erase(uint32_t sector_addr) {
+static void _flash_command(uint8_t command) {
 
-    while (!_write_enable())
-        ;
-
-    _flash_chip_select(true);
-
-    _flash_command(FLASH_SECTOR_ERASE);
-
-    _flash_address(sector_addr);
-
-    _flash_chip_select(false);
-
-    while (_flash_busy())
-        ;
-
-    while (_read_status() & WRITE_ENABLE_LATCH)
-        ;
-
-    if (_read_security() & ERASE_FAIL) {
-        /// TODO: Handle error.
-    }
+    _flash_transfer(&command, 1, NULL, NULL, 0);
 }
 
-void _page_program(uint32_t dest, uint8_t *p_src) {
+static void _flash_command_address(uint8_t command, uint32_t address,
+                                   const uint8_t *p_tx, uint8_t *p_rx,
+                                   uint32_t len) {
 
-    while (!_write_enable())
-        ;
+    // 24 bit address, most significant byte first.
+    uint8_t bytes[] = {command, address >> 16, address >> 8, address};
 
-    _flash_chip_select(true);
-
-    _flash_command(FLASH_PAGE_PROGRAM);
-
-    _flash_address(dest);
-
-    _flash_tx(p_src, PAGE_LENGTH);
-
-    _flash_chip_select(false);
-
-    while (_flash_busy())
-        ;
-
-    while (_read_status() & WRITE_ENABLE_LATCH)
-        ;
-
-    if (_read_security() & PROGRAM_FAIL) {
-        /// TODO: Handle error.
-    }
+    _flash_transfer(bytes, sizeof(bytes), p_tx, p_rx, len);
 }
 
-bool _flash_busy(void) { return _read_status() & WRITE_IN_PROGRESS; }
+static uint8_t _read_register(uint8_t command) {
 
-bool _write_enable(void) {
+    uint8_t value;
 
-    _flash_chip_select(true);
+    _flash_transfer(&command, 1, NULL, &value, 1);
+
+    return value;
+}
+
+/// Wait until flash is not writing or erasing.
+static t_status _flash_wait(void) {
+
+    t_delay_state timeout;
+
+    delay_start(&timeout, FLASH_TIMEOUT_US);
+
+    while (_read_register(FLASH_READ_STATUS) & WRITE_IN_PROGRESS) {
+
+        if (delay_us(&timeout)) {
+            return ERROR;
+        }
+    }
+
+    return SUCCESS;
+}
+
+static t_status _write_enable(void) {
+
+    if (_flash_wait() != SUCCESS) {
+        return ERROR;
+    }
+
     _flash_command(FLASH_WRITE_ENABLE);
-    _flash_chip_select(false);
 
-    return _read_status() & WRITE_ENABLE_LATCH;
-}
-
-uint8_t _read_reg_byte(uint8_t cmd) {
-
-    uint8_t flash_reg = 0;
-
-    _flash_chip_select(true);
-    _flash_command(cmd);
-
-    _flash_rx(&flash_reg, 1);
-    _flash_chip_select(false);
-
-    return flash_reg;
-}
-
-uint16_t _read_reg_short(uint8_t cmd) {
-
-    uint8_t flash_reg[2] = {0};
-
-    _flash_chip_select(true);
-    _flash_command(cmd);
-
-    _flash_rx(&flash_reg[0], 2);
-    _flash_chip_select(false);
-
-    return (flash_reg[0] << 8) | flash_reg[1];
-}
-
-uint8_t _read_status(void) { return _read_reg_byte(FLASH_READ_STATUS); }
-
-uint8_t _read_config(void) { return _read_reg_byte(FLASH_READ_CONFIG); }
-
-uint8_t _read_security(void) { return _read_reg_byte(FLASH_READ_SECURITY); }
-
-uint16_t _read_lock(void) { return _read_reg_short(FLASH_READ_LOCK); }
-
-uint8_t _read_spb_lock(void) { return _read_reg_byte(FLASH_READ_SPB_LOCK); }
-
-bool _read_spb(uint32_t addr) {
-
-    uint8_t spb = 0;
-
-    _flash_chip_select(true);
-    _flash_command(FLASH_READ_SPB);
-    _flash_address_32bit(addr);
-
-    _flash_rx(&spb, 1);
-    _flash_chip_select(false);
-
-    return (bool)spb;
-}
-
-bool _read_dpb(uint32_t addr) {
-
-    uint8_t dpb = 0;
-
-    _flash_chip_select(true);
-    _flash_command(FLASH_READ_DPB);
-    _flash_address_32bit(addr);
-
-    _flash_rx(&dpb, 1);
-    _flash_chip_select(false);
-
-    return (bool)dpb;
-}
-
-void _erase_spb(void) {
-
-    while (!_write_enable())
-        ;
-
-    _flash_chip_select(true);
-
-    _flash_command(FLASH_ERASE_SPB);
-
-    _flash_chip_select(false);
-
-    while (_flash_busy())
-        ;
-
-    while (_read_status() & WRITE_ENABLE_LATCH)
-        ;
-
-    if (_read_security() & ERASE_FAIL) {
-        /// TODO: Handle error.
+    if (_read_register(FLASH_READ_STATUS) & WRITE_ENABLE_LATCH) {
+        return SUCCESS;
     }
 
-    if (_read_security() & PROGRAM_FAIL) {
-        /// TODO: Handle error.
-    }
+    return ERROR;
 }
 
-void _gang_block_unlock(void) {
+static t_status _sector_erase(uint32_t address) {
 
-    while (!_write_enable())
-        ;
-
-    _flash_chip_select(true);
-
-    _flash_command(FLASH_GANG_BLOCK_UNLOCK);
-    _flash_chip_select(false);
-
-    while (_flash_busy())
-        ;
-
-    while (_read_status() & WRITE_ENABLE_LATCH)
-        ;
-}
-
-void _write_disable(void) {
-
-    _flash_chip_select(true);
-
-    _flash_command(FLASH_WRITE_DISABLE);
-
-    _flash_chip_select(false);
-
-    while (_read_status() & WRITE_ENABLE_LATCH)
-        ;
-}
-
-/// TODO: SPI chip select delay.
-void _flash_chip_select(bool state) {
-
-    if (!state) {
-        delay_cycles(4);
+    if (_write_enable() != SUCCESS) {
+        return ERROR;
     }
 
-    /// TODO: Use per_spi_chip_format.
-    //
-    // per_spi_chip_select(SPI_FLASH_BASE, SPI_FLASH_CS, state);
+    _flash_command_address(FLASH_SECTOR_ERASE, address, NULL, NULL, 0);
 
-    if (state) {
-        delay_cycles(4);
+    if (_flash_wait() != SUCCESS ||
+        _read_register(FLASH_READ_SECURITY) & ERASE_FAIL) {
+
+        return ERROR;
     }
+
+    return SUCCESS;
 }
 
-void _flash_command(uint8_t cmd) { _flash_tx(&cmd, 1); }
+static t_status _sector_program(uint32_t address, const uint8_t *p_src) {
 
-/// TODO: Maybe typedef flash_address.
-void _flash_address(uint32_t address) {
+    for (uint32_t i = 0; i < SECTOR_LENGTH; i += PAGE_LENGTH) {
 
-    // Source address array.
-    uint8_t addr[3];
+        if (_write_enable() != SUCCESS) {
+            return ERROR;
+        }
 
-    // 24 bit flash address as 3 bytes.
-    addr[0] = (uint8_t)(address >> 16);
-    addr[1] = (uint8_t)(address >> 8);
-    addr[2] = (uint8_t)address;
+        _flash_command_address(FLASH_PAGE_PROGRAM, address + i, p_src + i, NULL,
+                               PAGE_LENGTH);
 
-    _flash_tx(addr, 3);
+        if (_flash_wait() != SUCCESS ||
+            _read_register(FLASH_READ_SECURITY) & PROGRAM_FAIL) {
+
+            return ERROR;
+        }
+    }
+
+    return SUCCESS;
 }
 
-void _flash_address_32bit(uint32_t address) {
+/// Replace part of a sector, or set it to the erased state if no source.
+static t_status _sector_modify(uint32_t address, uint32_t offset,
+                               const uint8_t *p_src, uint32_t len) {
 
-    // Source address array.
-    uint8_t addr[4];
+    if (flash_read(address, g_sector_buffer, SECTOR_LENGTH) != SUCCESS) {
+        // Do not erase what could not be read.
+        return ERROR;
+    }
 
-    // 32 bit flash address as 4 bytes.
-    addr[0] = (uint8_t)(address >> 24);
-    addr[1] = (uint8_t)(address >> 16);
-    addr[2] = (uint8_t)(address >> 8);
-    addr[3] = (uint8_t)address;
+    if (p_src != NULL) {
+        memcpy(g_sector_buffer + offset, p_src, len);
+    } else {
+        memset(g_sector_buffer + offset, 0xff, len);
+    }
 
-    _flash_tx(addr, 4);
+    if (_sector_erase(address) != SUCCESS) {
+        return ERROR;
+    }
+
+    return _sector_program(address, g_sector_buffer);
 }
 
-void _flash_tx(uint8_t *p_tx, uint32_t len) {
-
-    /// TODO: SPI_1 needs mutex to prevent DSP and flash access collision.
-    //
-    // per_spi_tx(SPI_FLASH_BASE, p_tx, len);
-}
-
-void _flash_rx(uint8_t *p_rx, uint32_t len) {
-
-    /// TODO: SPI_1 needs mutex to prevent DSP and flash access collision.
-    //
-    // per_spi_rx(SPI_FLASH_BASE, p_rx, len);
-}
+/*----- End of file --------------------------------------------------*/

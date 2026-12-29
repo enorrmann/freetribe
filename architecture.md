@@ -333,6 +333,18 @@ Se compila con la imagen Docker del proyecto (`bangcorrupt/freetribe`, GCC
 
 `libc_syscalls.c` se compila sin LTO: con LTO el enlazador descarta `_sbrk`.
 
+### 8.3 Pruebas sin equipo
+
+`make test` compila un firmware de prueba (`test/app`) con la imagen Docker del
+proyecto, en desarrollo y release, y lo corre en un emulador (`test/emu`): Unicorn
+ejecuta el ARM926 y los periféricos están modelados en Python según el manual.
+Hace falta el paquete de Python `unicorn`.
+
+Sirve para lógica, secuencias de registros, interrupciones y contenido de los
+datos. **No mide velocidad**: no modela caché ni tiempos de bus. Los modelos salen
+de los mismos manuales que el código, así que un error de interpretación del
+manual puede estar en los dos lados. Nada de esto reemplaza al equipo.
+
 ## 9. Errores encontrados
 
 ### Corregidos
@@ -348,6 +360,11 @@ Se compila con la imagen Docker del proyecto (`bangcorrupt/freetribe`, GCC
 | Se respondía por SPI con el byte viejo | `per_spi.c` | Se perdían bytes de respuesta |
 | El DSP perdía mensajes si la cola se llenaba | `dev_cpu_spi.c` | Ahora frena a la CPU con `HWAIT` |
 | `wave2` escribía 2 de las 32 muestras del bloque | `wave2.c` | Audio incorrecto |
+| `timer_init` registraba siempre la interrupción del timer 0 | `per_timer.c` | Iniciar `svc_clock` (timer 2) apagaba el tick del sistema |
+| `flash_erase` repetía según la dirección y no según el largo | `dev_flash.c` | **Habría borrado la flash desde ahí hasta el final** |
+| `flash_write` copiaba hasta el fin del sector aunque el dato fuera más corto | `dev_flash.c` | Leía de más y escribía basura en la flash |
+| La flash no tenía selección de chip y su envío y recepción estaban vacíos | `dev_flash.c` | No funcionaba; ninguna app la usa |
+| La flash y el DSP podían usar SPI1 a la vez | `dev_dsp.c` | Ahora hay turnos: `dev_dsp_spi_acquire` y `release` |
 
 **Refresco de la SDRAM.** Con 32 MB, 4 bancos y 9 bits de columna hay 8192 filas,
 no las 4096 con las que sale el valor de Korg. Con `0x7D6` se recorren todas en
@@ -370,6 +387,9 @@ para 8192. Refrescar de más nunca daña los datos y cuesta menos del 1 % del bu
 4. SD a 25 y 37,5 MHz.
 5. Función de GP8[15], GP6[6], GP6[11], GP7[11], GP7[13], GP4[0] y GP4[1].
 6. Frecuencia de EMIFA que deja el cargador.
+7. Flash: leer el identificador (`flash_id`) antes de probar cualquier escritura.
+8. Si hacen falta los 2 s de espera al arrancar (`svc_system.c`), casi todo el
+   tiempo de inicio.
 
 ## 11. Manuales
 

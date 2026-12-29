@@ -57,10 +57,13 @@ extern "C" {
 /*----- Extern function prototypes -----------------------------------*/
 
 t_status dev_flash_init(void);
-void flash_read(uint32_t src, uint8_t *p_dest, uint32_t len);
-void flash_write(uint32_t dest, uint8_t *p_src, uint32_t len);
-bool flash_verify(uint32_t flash_addr, uint8_t *p_ram_data, uint32_t len);
-void flash_erase(uint32_t address, uint32_t len);
+uint32_t flash_id(void);
+
+t_status flash_read(uint32_t src, uint8_t *p_dest, uint32_t len);
+t_status flash_write(uint32_t dest, const uint8_t *p_src, uint32_t len);
+bool flash_verify(uint32_t flash_addr, const uint8_t *p_ram_data, uint32_t len);
+t_status flash_erase(uint32_t address, uint32_t len);
+
 void flash_unlock(void);
 
 #ifdef __cplusplus

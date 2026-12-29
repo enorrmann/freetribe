@@ -61,6 +61,8 @@ void dev_dsp_spi_poll(void);
 void dev_dsp_spi_tx_boot(const uint8_t *buffer, uint32_t length);
 void dev_dsp_reset(bool state);
 uint32_t dev_dsp_spi_tx_free(void);
+void dev_dsp_spi_acquire(void);
+void dev_dsp_spi_release(void);
 
 #ifdef __cplusplus
 }
