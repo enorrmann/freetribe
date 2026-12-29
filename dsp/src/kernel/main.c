@@ -86,6 +86,7 @@ int main(void) {
     /// TODO: Move to initcode, before main.
     pll_init();
     ebiu_init();
+    syscfg_init();
 
     per_gpio_init();
 
@@ -102,7 +103,7 @@ int main(void) {
 
     while (true) {
 
-        if (sport0_frame_received()) {
+        if (sport0_block_received()) {
 
             start = cycles();
 
@@ -112,7 +113,7 @@ int main(void) {
             //
             module_process(sport0_get_rx_buffer(), sport0_get_tx_buffer());
 
-            sport0_frame_processed();
+            sport0_block_processed();
 
             stop = cycles();
 
