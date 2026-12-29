@@ -498,8 +498,52 @@ Datos de la imagen de 2 MB: [K]
 - Hay **368 KB libres** desde `0x1A3000`, en la imagen original y también en la de
   hacktribe. El firmware de diagnóstico entero ocupa 100 KB.
 - Los últimos 16 bytes (`KORG`, la versión y `b6e3`) son iguales en la imagen de
-  hacktribe, que tiene 68.905 bytes distintos y se instala bien. La actualización no
-  controla el contenido. [I]
+  hacktribe, que tiene 68.905 bytes distintos y se instala bien.
+
+**Mapa de la flash**, según las funciones de actualización de Korg. La dirección es un
+índice por 64 KB: [K]
+
+| Desde | Hasta | Contenido |
+|---|---|---|
+| `0x000000` | `0x01FFFF` | Sector de arranque: el segundo cargador, en formato AIS |
+| `0x020000` | `0x21FFFF` | Aplicación, los 2 MB de `SYSTEM.VSB` |
+| `0x220000` | `0x6AFFFF` | Datos |
+| `0x750000` | `0x7DFFFF` | Datos |
+
+El chip tiene entonces 8 MB o más.
+
+**Actualización con `SYSTEM.VSB`**: controla el título, el nombre `SYSTEM`, el equipo, el
+tamaño y que la versión no sea menor. No se ve ningún control del contenido. Escribe desde
+`0x020000`, relee y compara: no toca el sector de arranque. [K]
+
+**Lo que ya ofrece hacktribe `dev`** por SysEx, con la aplicación andando: leer y escribir
+RAM (`0x52`, `0x53`), leer flash (`0x55`), escribir flash (`0x56`), ejecutar una dirección
+(`0x57`) y pasar al cargador (`0x58`). Tiene 375 KB vacíos desde `0xC01A2100`. Código
+guardado ahí y lanzado con `0x57` no cambia nada del arranque.
+
+### 7.2 El cargador de vanasoft23
+
+Rama `bootloader-mess` de `github.com/vanasoft23/freetribe` (commit `3a0581f`), sólo leída.
+**Reemplaza el sector de arranque**. Tiene menú con archivos de la tarjeta, copia de toda la
+flash a la tarjeta, USB (consola, DFU y depuración con GDB) y paso al firmware de Korg.
+
+Sirve como referencia:
+
+- Coincide con el mapa: aplicación en `0x020000`, sector de arranque de 128 KB.
+- Estado que espera el firmware de Korg al arrancar: caché y MMU activas, `0x00000000`
+  apuntando a la DDR, copia de la DDR sin caché en `0xC4000000`, vectores en `0x00000000`,
+  `AINTC_VBR` en `0xC0000000`, `PINMUX5` en `0x81118188`, GPIO0 y GPIO1 como entradas, y
+  LCD, USB, UART0 y tarjeta apagados.
+
+Problemas, leyendo el código:
+
+| Problema | Dónde | Efecto |
+|---|---|---|
+| Cambia el byte `0xC0025E4F` antes de saltar | `handoff.c` | En la 2.02 del sampler y en hacktribe `dev` ahí está el `pop` de otra función. Queda un salto a `0xBEF85E94` |
+| La sección mide 131.022 bytes y no se rellena a múltiplo de 4 | `boot_section.c` | Según TI (SPRABA5D, 4.1) la ROM saltea 2 bytes de más y no reconoce el comando siguiente: no arrancaría |
+| Si falla la escritura y también la reparación, avisa «You can safely reboot» | `ui_controller.c` | Reiniciar en ese momento deja el equipo sin arranque |
+| La detección del tipo de archivo está comentada | `firmware.c` | Usa datos sin inicializar, y un `.VSB` se carga con su cabecera |
+
 
 ## 8. Kernel de Freetribe
 

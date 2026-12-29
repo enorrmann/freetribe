@@ -88,7 +88,8 @@ under the terms of the GNU Affero General Public License as published by
 #define DSP_SDRAM_SIZE 0x2000000
 #define DSP_SDRAM_STEP 0x100000
 
-#define FLASH_ID 0xc22016
+// Firmware of Korg uses almost 8 MB. Last byte of the identifier is the size.
+#define FLASH_SIZE_MIN 23
 
 #define REGISTER(address) ((uint32_t)HWREG(address))
 
@@ -521,9 +522,15 @@ static void _audio(void) {
 static void _flash(void) {
 
     uint32_t id = flash_id();
+    uint32_t size = id & 0xff;
+    bool good = size >= FLASH_SIZE_MIN && size < 32;
 
     report("-- Flash");
-    report_check(id == FLASH_ID, "ID %06lx", id);
+    report_check(good, "ID %06lx", id);
+
+    if (good) {
+        report("Size %lu MB", (1UL << size) >> 20);
+    }
 }
 
 static void _card(void) {

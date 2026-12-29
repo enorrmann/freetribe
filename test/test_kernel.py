@@ -50,7 +50,7 @@ def test_flash(m):
     b = m.sym(BUF)
     f = m.flash
     f.data[:] = rnd.randbytes(len(f.data))
-    assert m.call("flash_id") == 0xC22016
+    assert m.call("flash_id") == 0xC22017
 
     assert m.call("flash_read", 0x1234, b, 700) == 0
     assert m.mem(b, 700) == f.data[0x1234 : 0x1234 + 700]

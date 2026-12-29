@@ -2,7 +2,7 @@
 
 
 class Flash:
-    def __init__(self, m, size=0x400000, cs=0):
+    def __init__(self, m, size=0x800000, cs=0):
         self.m = m
         self.data = bytearray(b"\xff" * size)
         self.status, self.busy_until = 0, 0
@@ -58,7 +58,7 @@ class Flash:
             return self._st()
         if op == 0x9F:
             self.cmd.append(b)
-            return (0xC2, 0x20, 0x16)[(n - 1) % 3]
+            return (0xC2, 0x20, len(self.data).bit_length() - 1)[(n - 1) % 3]
         if op == 0x02:
             self.page.append(b)
         if op == 0x03:
