@@ -3,6 +3,7 @@
 import os
 import random
 import sys
+import traceback
 
 from emu.flash import Flash
 from test_boot import boot
@@ -13,7 +14,8 @@ BUF = "g_test_buffer"
 def started(elf, ldr):
     m = boot(elf, ldr)
     m.flash = Flash(m)
-    assert m.run(4000, lambda: m.u32(m.sym("g_app_runs")) > 3), m.where()
+    runs = m.sym("g_app_runs")
+    assert m.run(4000, lambda: m.u32(runs) > 3 and m.in_main()), m.where()
     return m
 
 
@@ -81,22 +83,121 @@ def test_flash_dsp(m):
     assert not m.dsp.errors and not m.spi1.errors
 
 
+def test_edma(m):
+    rnd = random.Random(2)
+    b = m.sym(BUF)
+    for n in (32, 4096, 0xFFE0, 0x3FFE0):
+        d = rnd.randbytes(n)
+        m.uc.mem_write(b, d)
+        m.uc.mem_write(b + 0x40000, bytes(n + 32))
+        c = m.u32(m.sym("g_copies"))
+        assert m.call("test_copy", b + 0x40000, b, n) == 0
+        m.call("delay_block_us", 100)
+        assert m.u32(m.sym("g_copies")) == c + 1
+        assert m.u32(m.sym("g_copy_status")) == 0
+        assert m.mem(b + 0x40000, n + 32) == d + bytes(32)
+    # Lines are shared with other variables if not aligned.
+    for a in ((b + 4, b, 32), (b, b + 4, 32), (b, b + 64, 33), (b, b + 64, 0)):
+        assert m.call("test_copy", *a) != 0
+    assert not m.edma.emr
+
+
+def test_host_port(m):
+    rnd = random.Random(3)
+    b, h = m.sym(BUF), m.host
+    m.call("dev_dsp_host_init")
+    assert m.emifa.reg[0x10] == 0x00200101
+    assert m.call("dev_dsp_host_ready") == 1
+    # Slow DSP, so flags of one transfer are still there for the next.
+    for h.drain, h.isr in ((60, 300), (2000, 9000), (5, 5)):
+        for n in (32, 384, 4096):
+            d = rnd.randbytes(n)
+            m.uc.mem_write(b, d)
+            m.uc.mem_write(b + 0x10000, bytes(n))
+            assert m.call("dev_dsp_host_write", 0x00100000, b, n) == 0
+            assert m.call("dev_dsp_host_read", 0x00100000, b + 0x10000, n) == 0
+            assert m.mem(b + 0x10000, n) == d
+    assert not h.errors, h.errors[:3]
+    assert m.call("dev_dsp_host_write", 0x00100000, b, 34) != 0
+    # DSP in reset, must give up and not hang.
+    h.enable(False)
+    assert m.call("dev_dsp_host_ready") == 0
+    assert m.call("dev_dsp_host_read", 0x00100000, b, 32, ms=20) != 0
+    assert m.call("dev_dsp_host_errors") == 1
+    h.enable()
+    h.drain, h.isr = 60, 300
+
+
+def _opened(m):
+    end = m.now + 100 * 300_000
+    while m.call("svc_audio_link_open") != 0:
+        assert m.now < end, "audio link does not open"
+        m.call("svc_dsp_task")
+
+
+def test_audio_link(m):
+    import struct
+
+    b, k = m.sym(BUF), m.link
+    _opened(m)
+    got, sent = [], 0
+    for ms in range(400):
+        m.call("delay_block_us", 700 if ms % 7 else 2800)
+        assert m.call("svc_audio_link_update") == 0
+        lvl = m.call("svc_audio_link_play_level")
+        n = max(0, 256 - lvl)
+        d = b"".join(struct.pack("<ii", v, ~v) for v in range(sent, sent + n))
+        m.uc.mem_write(b, d)
+        sent += m.call("svc_audio_link_play", b, n)
+        if ms == 0:
+            assert m.call("svc_audio_link_enable", 3) == 0
+        n = m.call("svc_audio_link_capture", b, 512)
+        got += struct.iter_unpack("<ii", m.mem(b, 8 * n))
+    assert len(k.played) > 20000 and len(got) > 20000, (len(k.played), len(got))
+    assert k.played == [(v, ~v) for v in range(len(k.played))]
+    assert got == [(v, -v) for v in range(got[0][0], got[0][0] + len(got))]
+    assert k.under == 0 and not m.host.errors, (k.under, m.host.errors[:3])
+    # Too late: continue with recent audio, without mixing old and new.
+    m.call("delay_block_us", 20000)
+    m.call("svc_audio_link_update")
+    n = m.call("svc_audio_link_capture", b, 512)
+    late = list(struct.iter_unpack("<ii", m.mem(b, 8 * n)))
+    assert n >= 128 and late == [(v, -v) for v in range(late[0][0], late[0][0] + n)]
+    assert k.sent - late[-1][0] < 64
+    assert m.call("svc_audio_link_enable", 0) == 0
+
+
 def main():
-    d = sys.argv[1]
-    names = sys.argv[3:]
-    m = started(os.path.join(d, sys.argv[2] + ".elf"), os.path.join(d, "dsp.ldr"))
-    bad = 0
-    for k, f in list(globals().items()):
-        if k.startswith("test_") and callable(f) and (not names or k[5:] in names):
+    """Start once, then run each test in a copy of the machine."""
+    d, build, names = sys.argv[1], sys.argv[2], sys.argv[3:]
+    tests = [
+        (k[5:], f)
+        for k, f in globals().items()
+        if k.startswith("test_") and callable(f) and (not names or k[5:] in names)
+    ]
+    m = started(os.path.join(d, build + ".elf"), os.path.join(d, "dsp.ldr"))
+    print(f"  {build:8} started, {m.ms():.0f} ms", flush=True)
+    jobs = {}
+    for name, f in tests:
+        pid = os.fork()
+        if not pid:
+            code = 1
             try:
                 f(m)
-                print(f"  {sys.argv[2]:8} {k[5:]:14} ok")
-            except Exception as e:
-                bad += 1
-                import traceback
-
-                print(f"  {sys.argv[2]:8} {k[5:]:14} FAILED {e!r}")
-                traceback.print_exc()
+                print(f"  {build:8} {name:14} ok", flush=True)
+                code = 0
+            except BaseException as e:
+                where = traceback.extract_tb(e.__traceback__)
+                here = [x for x in where if x.filename == __file__][-1]
+                print(
+                    f"  {build:8} {name:14} FAILED {e!r}\n"
+                    f"    line {here.lineno}: {here.line}",
+                    flush=True,
+                )
+            os._exit(code)
+        jobs[pid] = name
+    bad = sum(os.waitstatus_to_exitcode(os.waitpid(p, 0)[1]) != 0 for p in jobs)
+    print(f"  {build:8} {len(jobs) - bad} of {len(jobs)} passed")
     sys.exit(bool(bad))
 
 

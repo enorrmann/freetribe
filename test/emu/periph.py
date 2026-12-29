@@ -2,6 +2,7 @@
 
 import struct
 
+from .hostdp import AudioLink, HostPort
 from .machine import CPU_HZ, Device
 
 
@@ -110,7 +111,7 @@ class Timer(Device):
     def read(self, off, size):
         if off in (0x10, 0x14):
             # Reads are slow, this also moves busy loops along.
-            self.m.now += 30
+            self.m.busy(self, 30)
             return self.count((off - 0x10) // 4)
         return super().read(off, size)
 
@@ -343,7 +344,6 @@ class Edma(Device):
         self.er = self.eer = self.ipr = self.ier = self.emr = 0
         self.log = []
         self.check = None  # Called with (address, length, is_write).
-        m.aintc.line(11, lambda: self.ipr & self.ier & self.reg.get(0x340, 0))
 
     def event(self, ch):
         """Hardware event. False if nobody listens."""
@@ -360,7 +360,9 @@ class Edma(Device):
         acnt, bcnt, ccnt = ab & 0xFFFF, ab >> 16, cc & 0xFFFF
         if not acnt or not bcnt or not ccnt:
             self.emr |= 1 << ch
+            self.m.aintc.pulse(12)
             return
+        assert not opt & 3, "constant addressing is not supported by peripherals"
         s16 = lambda v: v - 0x10000 if v & 0x8000 else v
         sb, db = s16(bidx & 0xFFFF), s16(bidx >> 16)
         sc, dc = s16(cidx & 0xFFFF), s16(cidx >> 16)
@@ -395,26 +397,29 @@ class Edma(Device):
             )
         tcc = opt >> 12 & 0x3F
         if opt >> (20 if last else 21) & 1:
-            self.ipr |= 1 << tcc
+            self._complete(tcc)
         if opt >> (22 if last else 23) & 1 and chained < 100000:
             self.run(tcc, chained + 1)
+
+    def _complete(self, tcc):
+        """One pulse, only if nothing else was pending."""
+        idle = not self.ipr & self.ier & self.reg.get(0x340, 0)
+        self.ipr |= 1 << tcc
+        if idle and self.ipr & self.ier & self.reg.get(0x340, 0):
+            self.m.aintc.pulse(11)
 
     def _copy(self, src, dst, n, opt):
         if self.check:
             for a, w in ((src, False), (dst, True)):
                 if self.m.is_ram(a):
                     self.check(a, n, w)
-        # Constant address and FIFO accesses are 32 bit or narrower.
         if self.m.is_ram(src) and self.m.is_ram(dst):
             self.m.dma_write(dst, self.m.dma_read(src, n))
             return
-        ram = src if self.m.is_ram(src) else dst
-        fifo = dst if ram == src else src
-        width = 2 if 0x60000000 <= fifo < 0x68000000 else min(4, n)
+        # Addresses always increase, a wide array would hit other registers.
+        width = 2 if 0x60000000 in (src & ~0xFFF, dst & ~0xFFF) else min(4, n)
         for k in range(0, n, width):
-            s = src + k if self.m.is_ram(src) else src + k * (0x60000000 > src)
-            d = dst + k if self.m.is_ram(dst) else dst + k * (0x60000000 > dst)
-            self.m.dma_write(d, self.m.dma_read(s, width))
+            self.m.dma_write(dst + k, self.m.dma_read(src + k, width))
 
     def read(self, off, size):
         if 0x4000 <= off < 0x5000:
@@ -457,6 +462,9 @@ class Edma(Device):
             self.ier |= val
         elif o == 0x1070:
             self.ipr &= ~val
+        elif o == 0x1078:
+            if val & 1 and self.ipr & self.ier & self.reg.get(0x340, 0):
+                self.m.aintc.pulse(11)
         elif o == 0x0308:
             self.emr &= ~val
 
@@ -501,4 +509,6 @@ def standard(m):
     m.syscfg1 = m.attach(0x01E2C000, Device(m, 0x01E2C000))
     m.emifa = m.attach(0x68000000, Device(m, 0x68000000))
     m.panel = Panel(m, m.uart0)
+    m.host = m.attach(0x60000000, HostPort(m))
+    m.link = AudioLink(m, m.host)
     return m

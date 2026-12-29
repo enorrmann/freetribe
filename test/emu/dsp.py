@@ -36,6 +36,8 @@ class Dsp:
                 self.busy_until = self.m.now + 3000
             if len(self.boot) == len(self.ldr):
                 self.running = True
+                self.m.host.enable()
+                self.m.link.start()
                 if bytes(self.boot) != self.ldr:
                     self.errors.append("boot stream is not the LDR file")
             return 0
@@ -67,6 +69,8 @@ class Dsp:
             self.send(1, 4, bytes(6))
         elif (kind, ident) == (1, 5):
             self.send(1, 6, struct.pack("<II", 172032, 50000))
+        elif (kind, ident) == (1, 7):
+            self.send(1, 8, struct.pack("<I", self.m.link.STATUS))
         elif (kind, ident) == (0, 1):
             mod, par, val = struct.unpack("<HHi", body)
             self.params[(mod, par)] = val

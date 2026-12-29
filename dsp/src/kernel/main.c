@@ -43,8 +43,10 @@ under the terms of the GNU Affero General Public License as published by
 #include "init.h"
 #include "module.h"
 #include "per_gpio.h"
+#include "per_hostdp.h"
 #include "per_spi.h"
 #include "per_sport.h"
+#include "svc_audio_link.h"
 #include "svc_cpu.h"
 
 #include "knl_profile.h"
@@ -83,6 +85,9 @@ int main(void) {
     // Initialise communication with CPU.
     svc_cpu_task();
 
+    svc_audio_link_init();
+    per_hostdp_init();
+
     sport0_init();
 
     module_init();
@@ -98,7 +103,12 @@ int main(void) {
 
             sport0_block_start();
 
-            module_process(sport0_get_rx_buffer(), sport0_get_tx_buffer());
+            // Interrupt can replace the pointer while we process.
+            fract32 *output = sport0_get_tx_buffer();
+
+            module_process(sport0_get_rx_buffer(), output);
+
+            svc_audio_link_process(output);
 
             sport0_block_processed();
 

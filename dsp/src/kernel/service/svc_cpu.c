@@ -53,6 +53,7 @@ under the terms of the GNU Affero General Public License as published by
 #include "module.h"
 
 #include "knl_profile.h"
+#include "svc_audio_link.h"
 
 /*----- Macros -------------------------------------------------------*/
 
@@ -91,6 +92,8 @@ enum e_system_msg_id {
     SYSTEM_PORT_STATE,
     SYSTEM_GET_PROFILE,
     SYSTEM_PROFILE,
+    SYSTEM_GET_AUDIO_LINK,
+    SYSTEM_AUDIO_LINK,
 };
 
 /*----- Static variable definitions ----------------------------------*/
@@ -128,6 +131,8 @@ static t_status _handle_system_check_ready(void);
 static t_status _handle_system_get_port_state(void);
 
 static t_status _handle_system_get_profile(void);
+
+static t_status _handle_system_get_audio_link(void);
 
 static t_status _respond_module_param_value(uint16_t module_id,
                                             uint16_t param_index,
@@ -356,6 +361,10 @@ static t_status _handle_system_message(uint8_t msg_id, uint8_t *payload,
         result = _handle_system_get_profile();
         break;
 
+    case SYSTEM_GET_AUDIO_LINK:
+        result = _handle_system_get_audio_link();
+        break;
+
     default:
         result = ERROR;
         break;
@@ -459,6 +468,23 @@ static t_status _handle_system_get_port_state(void) {
     _respond_system_port_state(port_f, port_g, port_h);
 
     /// TODO: Error handling and protocol reset.
+    return SUCCESS;
+}
+
+static t_status _handle_system_get_audio_link(void) {
+
+    uint32_t address = svc_audio_link_address();
+
+    uint8_t payload[] = {
+        address & 0xff,
+        (address >> 8) & 0xff,
+        (address >> 16) & 0xff,
+        (address >> 24) & 0xff,
+    };
+
+    _transmit_message(MSG_TYPE_SYSTEM, SYSTEM_AUDIO_LINK, payload,
+                      sizeof(payload));
+
     return SUCCESS;
 }
 

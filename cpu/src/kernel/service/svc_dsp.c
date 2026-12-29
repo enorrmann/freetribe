@@ -93,6 +93,9 @@ static uint32_t g_pending_response;
 
 static uint32_t g_dropped;
 
+// Answer to SYSTEM_GET_AUDIO_LINK.
+static uint32_t g_audio_link;
+
 static bool g_dsp_ready = false;
 static bool g_dsp_alive = false;
 
@@ -315,6 +318,15 @@ void svc_dsp_get_port_state(void) {
 
     _transmit_message(msg_type, msg_id, NULL, 0);
 }
+
+void svc_dsp_get_audio_link(void) {
+
+    _dsp_response_required();
+
+    _transmit_message(MSG_TYPE_SYSTEM, SYSTEM_GET_AUDIO_LINK, NULL, 0);
+}
+
+uint32_t svc_dsp_audio_link(void) { return g_audio_link; }
 
 void svc_dsp_get_profile(void) {
 
@@ -559,6 +571,12 @@ static t_status _handle_system_message(uint8_t msg_id, uint8_t *payload,
 
     case SYSTEM_PROFILE:
         result = _handle_system_profile(payload, length);
+        break;
+
+    case SYSTEM_AUDIO_LINK:
+        g_audio_link = payload[3] << 24 | payload[2] << 16 | payload[1] << 8 |
+                       payload[0];
+        result = SUCCESS;
         break;
 
     default:

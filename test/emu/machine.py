@@ -64,6 +64,7 @@ class Machine:
         self.irq_count = {}
         self.fault = None
         self.pc = 0xC0000000
+        self.last, self.repeats, self.cut = None, 0, False
 
         for base, size in (
             (0xC0000000, 0x4000000),
@@ -149,6 +150,8 @@ class Machine:
         d = self.find(a)
         if d is None:
             return 0
+        if d is not self.last:
+            self.last = None
         return d.read(a - d.base, size) & ((1 << 8 * size) - 1)
 
     def bus_write(self, a, v, size):
@@ -216,6 +219,18 @@ class Machine:
     def ms(self):
         return self.now * 1000 / CPU_HZ
 
+    def busy(self, dev, cycles):
+        """Time spent polling a device. Long waits move faster."""
+        if self.last is dev:
+            self.repeats += 1
+        else:
+            self.last, self.repeats = dev, 0
+        self.now += min(cycles << self.repeats // 100, 6000)
+        if self.events and self.events[0][0] <= self.now and not self.cut:
+            # Something is due, do not finish the slice.
+            self.cut = True
+            self.uc.emu_stop()
+
     def _run_events(self):
         while self.events and self.events[0][0] <= self.now:
             heapq.heappop(self.events)[2]()
@@ -242,7 +257,8 @@ class Machine:
             raise f
 
         self.pc = self.uc.reg_read(A.UC_ARM_REG_PC)
-        self.now += n
+        self.now += n // 4 if self.cut else n
+        self.cut = False
 
         if self.swi:
             self.swi = False
@@ -272,6 +288,10 @@ class Machine:
             if end is not None and self.now >= end:
                 return until is None
             self.step()
+
+    def in_main(self):
+        """Not in an interrupt nor in a critical section."""
+        return self.uc.reg_read(A.UC_ARM_REG_CPSR) & 0x9F == MODE_SYS
 
     def call(self, fn, *args, ms=2000, stack=0xC3F00000):
         """Call a function by name with interrupts enabled."""

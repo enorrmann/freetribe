@@ -102,7 +102,22 @@ ejemplo que ya funcione en este equipo.
 
 Un canal más bajo tiene más prioridad. Los canales 0 y 1 son FIQ. [D]
 
-### 2.5 GPIO
+### 2.5 EDMA3
+
+`per_edma.c` usa el controlador 0. [F] Los canales están atados a eventos fijos: 16
+es la lectura de la SD y 17 la escritura. [D] El canal 20 no tiene evento y se usa
+para copias en memoria.
+
+- La interrupción es **un solo pulso** al pasar de nada pendiente a algo pendiente.
+  La rutina tiene que atender todo antes de salir. [D]
+- No se puede contar con direcciones constantes (`SAM`, `DAM`): el periférico tiene
+  que soportarlas. Para un registro se usan arreglos de 4 bytes con índice 0. [D]
+- Los periféricos van en la cola 0 y las copias en la 1, que tiene su propio
+  controlador de transferencia. Una copia larga no demora a un periférico.
+- Los búferes que escribe el EDMA deben estar alineados a 32 bytes. Si no, comparten
+  línea de caché con otras variables.
+
+### 2.6 GPIO
 
 | Pin | Función | Origen |
 | --- | --- | --- |
@@ -187,8 +202,40 @@ escribe o lee directamente la memoria del DSP, y el DSP no gasta ciclos copiando
 contar las esperas. Audio estéreo de 32 bits a 48 kHz en los dos sentidos son
 0,77 MB/s, un 2 % de ese pico.
 
-**Estado en Freetribe** [F]: el pinmux está puesto en los dos lados y EMIFA tiene
-reloj, pero **no hay driver**: ni `CE2CFG` ni `HOST_CONTROL` se configuran.
+**Interrupciones del DSP en Korg** [K]: fin de escritura por DMA1 (periférico 28,
+IVG12) y **fin de lectura por `HOSTRD_DONE`** (periférico 50, bit 18 de
+`SIC_IMASK1`, IVG8). Escribe `HOST_STATUS = 0`, `HOST_CONTROL = 0x344` y recién
+después habilita con `0x345`.
+
+**Una lectura detrás de una escritura puede devolver basura.** [D][I] El manual solo
+pide mirar `ALLOW_CNFG` antes de configurar. Pero `DMA_RDY` y las marcas del FIFO
+son de la transferencia anterior hasta que el DSP pone `DMA_CMPLT`. Nuestro driver
+espera las dos cosas. En el emulador, sin esa espera los datos salen mal.
+
+**`FRDY` no hace falta.** [D] `HOST_STATUS` tiene la misma información (`FIFOEMPTY`
+y `FIFOFULL`), y leerlo no puede adelantarse a nuestras escrituras porque va por el
+mismo bus.
+
+**Drivers** [F]: `dev_dsp_host.c` en la CPU y `per_hostdp.c` en el DSP.
+
+**EDMA con `FRDY`** [?]: GP6[1] es del banco 6 de GPIO, que es el evento 16 del
+segundo EDMA. En teoría cada bloque podría salir solo, sin la CPU. El manual no
+aclara si cada flanco genera un evento cuando quedó otro pendiente, así que no se
+usa hasta probarlo en el equipo.
+
+### 3.3 Audio entre CPU y DSP
+
+Dos anillos de 512 cuadros (10,7 ms) en la memoria L1 B del DSP, uno para cada
+sentido, en `ft_audio_link.h`. [F] La CPU los lee y escribe por Host DMA y el DSP no
+copia nada para el enlace.
+
+- El DSP **suma** lo que llega de la CPU a la salida del módulo, con saturación.
+- El DSP envía la salida del módulo **antes** de esa suma, para no devolverle a la
+  computadora su propio audio.
+- Los contadores son de 16 bits porque el puerto mueve 16 bits por vez: así nunca se
+  leen a medio actualizar.
+- La CPU pregunta la dirección con el mensaje `SYSTEM_GET_AUDIO_LINK`.
+- Apagado cuesta una comparación por bloque.
 
 ## 4. DSP: ADSP-BF523
 

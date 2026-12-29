@@ -151,6 +151,7 @@ __attribute__((interrupt_handler)) static void _dma_error_isr(void) {
     ///          Register handler in peripheral initialisation function.
     //
     // Clear interrupt status.
+    *pDMA1_IRQ_STATUS = DMA_ERR;
     *pDMA3_IRQ_STATUS = DMA_ERR;
     *pDMA4_IRQ_STATUS = DMA_ERR;
 }

@@ -5,18 +5,19 @@ IMAGE ?= bangcorrupt/freetribe:latest
 PYTHON ?= python3
 OUT := $(CURDIR)/build
 
-.PHONY: all build run clean
+.PHONY: all build run dsp clean
 
-all: run
+all: run dsp
 
 build:
 	mkdir -p $(OUT)
 	docker run --rm --network none -v "$(CURDIR)/..":/src:ro -v "$(OUT)":/out --entrypoint bash $(IMAGE) /src/test/build.sh
 
-run: run-dev run-release
+run: build
+	PYTHON=$(PYTHON) bash $(CURDIR)/run.sh
 
-run-%: build
-	cd $(CURDIR) && $(PYTHON) test_kernel.py $(OUT) $*
+dsp:
+	docker run --rm --network none -v "$(CURDIR)/..":/src:ro --entrypoint bash $(IMAGE) /src/test/dsp.sh
 
 clean:
 	rm -rf $(OUT)

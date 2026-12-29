@@ -70,6 +70,8 @@ enum e_system_msg_id {
     SYSTEM_PORT_STATE,
     SYSTEM_GET_PROFILE,
     SYSTEM_PROFILE,
+    SYSTEM_GET_AUDIO_LINK,
+    SYSTEM_AUDIO_LINK,
 };
 
 /*----- Typedefs -----------------------------------------------------*/
@@ -96,6 +98,10 @@ uint32_t svc_dsp_dropped(void);
 uint32_t svc_dsp_pending(void);
 
 void svc_dsp_get_profile(void);
+void svc_dsp_get_audio_link(void);
+
+/// Address of `t_audio_link_status` in DSP memory, 0 until DSP answers.
+uint32_t svc_dsp_audio_link(void);
 
 #ifdef __cplusplus
 }

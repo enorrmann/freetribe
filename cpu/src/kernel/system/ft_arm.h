@@ -201,6 +201,30 @@ ARM_INLINE void arm_dcache_clean_inv(const void *address, size_t length) {
     arm_dwb();
 }
 
+/// Write dirty lines back to memory and keep them, use before DMA reads.
+ARM_INLINE void arm_dcache_clean(const void *address, size_t length) {
+
+    uintptr_t p = (uintptr_t)address & ~(uintptr_t)(ARM_CACHE_LINE - 1);
+    uintptr_t end = (uintptr_t)address + length;
+
+    for (; p < end; p += ARM_CACHE_LINE) {
+        asm volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(p) : "memory");
+    }
+    arm_dwb();
+}
+
+/// Drop lines without writing them back. Address and length must be aligned
+/// to cache lines, or changes to neighbouring variables are lost.
+ARM_INLINE void arm_dcache_inv(const void *address, size_t length) {
+
+    uintptr_t p = (uintptr_t)address;
+    uintptr_t end = p + length;
+
+    for (; p < end; p += ARM_CACHE_LINE) {
+        asm volatile("mcr p15, 0, %0, c7, c6, 1" : : "r"(p) : "memory");
+    }
+}
+
 /* ---- CP15 identification ---- */
 
 ARM_INLINE uint32_t arm_cp15_main_id(void) {
